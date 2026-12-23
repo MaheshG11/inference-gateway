@@ -1,0 +1,18 @@
+[Unit]
+Description=Grafana (inference-gateway)
+After=prometheus.service
+
+[Service]
+Environment=GF_SERVER_HTTP_ADDR=127.0.0.1
+Environment=GF_SERVER_HTTP_PORT=3000
+Environment=GF_ANALYTICS_REPORTING_ENABLED=false
+Environment="GF_PATHS_DATA=@DATA@/grafana"
+Environment="GF_PATHS_LOGS=@DATA@/grafana/log"
+Environment="GF_PATHS_PLUGINS=@DATA@/grafana/plugins"
+Environment="GF_PATHS_PROVISIONING=@DIR@/grafana/provisioning"
+Environment="GATEWAY_MONITORING_DIR=@DIR@"
+ExecStart="@OPT@/grafana-@GRAFANA_VERSION@/bin/grafana" server "--homepath=@OPT@/grafana-@GRAFANA_VERSION@"
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

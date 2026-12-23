@@ -1,0 +1,10 @@
+[Unit]
+Description=Prometheus (inference-gateway)
+
+[Service]
+ExecStart="@OPT@/prometheus-@PROM_VERSION@/prometheus" "--config.file=@DIR@/prometheus.yml" "--storage.tsdb.path=@DATA@/prometheus" --storage.tsdb.retention.time=30d --web.listen-address=127.0.0.1:9090
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
