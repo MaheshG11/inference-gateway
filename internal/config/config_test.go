@@ -18,23 +18,26 @@ func load(t *testing.T, body string, env map[string]string) (*Config, error) {
 
 func TestExampleConfigIsValid(t *testing.T) {
 	c, err := Load("../../config.example.json", func(k string) string {
-		return map[string]string{"ANTHROPIC_API_KEY": "secret", "GATEWAY_API_KEYS": "a, b"}[k]
+		return map[string]string{"GATEWAY_API_KEYS": "a, b"}[k]
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Providers["anthropic"].APIKey != "secret" || len(c.ClientKeys) != 2 || c.ClientKeys[1] != "b" {
+	if len(c.Chat.Nodes) != 3 {
+		t.Errorf("got %d chat nodes, want 3", len(c.Chat.Nodes))
+	}
+	if len(c.ClientKeys) != 2 || c.ClientKeys[1] != "b" {
 		t.Errorf("keys not resolved: %+v", c)
 	}
 }
 
 func TestInvalidConfigs(t *testing.T) {
-	const providers = `"providers":{"o":{"type":"openai","base_url":"http://o"},"a":{"type":"anthropic","base_url":"http://a"}}`
+	const node = `{"name":"n","url":"http://n","slots":1}`
 	for name, tc := range map[string]struct{ body, want string }{
-		"public without keys": {`{"listen":":8080",` + providers + `,"models":{"m":[{"provider":"o","model":"x"}]}}`, "GATEWAY_API_KEYS"},
-		"unknown provider":    {`{` + providers + `,"models":{"m":[{"provider":"z","model":"x"}]}}`, "unknown provider"},
-		"mixed formats":       {`{` + providers + `,"models":{"m":[{"provider":"o","model":"x"},{"provider":"a","model":"x"}]}}`, "same type"},
-		"missing key":         {`{"providers":{"o":{"type":"openai","base_url":"http://o","api_key_env":"NOPE"}},"models":{"m":[{"provider":"o","model":"x"}]}}`, "NOPE is not set"},
+		"public without keys": {`{"listen":":8080","chat":{"nodes":[` + node + `]}}`, "GATEWAY_API_KEYS"},
+		"no nodes":            {`{}`, "at least one node"},
+		"same name twice":     {`{"chat":{"nodes":[` + node + `,` + node + `]}}`, "unique"},
+		"negative waiting":    {`{"chat":{"max_waiting":-1,"nodes":[` + node + `]}}`, "max_waiting"},
 		"unknown field":       {`{"lisen":"x"}`, "unknown field"},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -6,13 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/url"
 	"os"
 	"strings"
 	"time"
 )
 
-// Provider types. The type decides which API format a provider speaks.
+// API formats. The format decides what an error response looks like.
 const (
 	OpenAI    = "openai"
 	Anthropic = "anthropic"
@@ -25,33 +24,35 @@ type Config struct {
 	MetricsListen string `json:"metrics_listen"`
 	// ResponseHeaderTimeoutSeconds bounds the wait for an upstream to start
 	// responding. It does not limit how long a stream may run.
-	ResponseHeaderTimeoutSeconds int                 `json:"response_header_timeout_seconds"`
-	MaxBodyBytes                 int64               `json:"max_body_bytes"`
-	Providers                    map[string]Provider `json:"providers"`
-	// Models maps a public model name to targets, tried in order.
-	Models map[string][]Target `json:"models"`
+	ResponseHeaderTimeoutSeconds int   `json:"response_header_timeout_seconds"`
+	MaxBodyBytes                 int64 `json:"max_body_bytes"`
+	// Chat is the pool of nodes that answer chat requests.
+	Chat Pool `json:"chat"`
 
 	// ClientKeys are the keys callers may use. Read from GATEWAY_API_KEYS.
 	ClientKeys []string `json:"-"`
 }
 
-type Provider struct {
-	Type      string `json:"type"`
-	BaseURL   string `json:"base_url"`
-	APIKeyEnv string `json:"api_key_env"`
-	APIKey    string `json:"-"`
+// Pool is a group of nodes behind one load balancer. Any node may get any of
+// the pool's requests, so they must all be able to serve the same ones.
+type Pool struct {
+	// MaxWaiting is how many requests may wait while every node is busy.
+	MaxWaiting int    `json:"max_waiting"`
+	Nodes      []Node `json:"nodes"`
 }
 
-type Target struct {
-	Provider string `json:"provider"`
-	Model    string `json:"model"`
+type Node struct {
+	Name string `json:"name"`
+	URL  string `json:"url"` // without /v1: the client's path is appended
+	// Slots is how many requests the node handles at the same time.
+	Slots int `json:"slots"`
 }
 
 func (c *Config) ResponseHeaderTimeout() time.Duration {
 	return time.Duration(c.ResponseHeaderTimeoutSeconds) * time.Second
 }
 
-// Load reads the file at path and resolves secrets through getenv.
+// Load reads the file at path and reads the client keys through getenv.
 func Load(path string, getenv func(string) string) (*Config, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -75,14 +76,15 @@ func Load(path string, getenv func(string) string) (*Config, error) {
 			c.ClientKeys = append(c.ClientKeys, k)
 		}
 	}
-	if err := c.validate(getenv); err != nil {
+	if err := c.validate(); err != nil {
 		return nil, fmt.Errorf("invalid config %s: %w", path, err)
 	}
 	return c, nil
 }
 
-// validate reports every problem at once and fills in provider keys.
-func (c *Config) validate(getenv func(string) string) error {
+// validate reports every problem at once. Node URLs and slots are checked when
+// the workers are created.
+func (c *Config) validate() error {
 	var errs []error
 	fail := func(format string, a ...any) { errs = append(errs, fmt.Errorf(format, a...)) }
 
@@ -96,45 +98,18 @@ func (c *Config) validate(getenv func(string) string) error {
 		fail("GATEWAY_API_KEYS must be set when listening on non-loopback address %q", c.Listen)
 	}
 
-	for name, p := range c.Providers {
-		if p.Type != OpenAI && p.Type != Anthropic {
-			fail("provider %q: type must be %q or %q", name, OpenAI, Anthropic)
-		}
-		u, err := url.Parse(p.BaseURL)
-		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
-			fail("provider %q: base_url must be an http(s) URL", name)
-		}
-		p.BaseURL = strings.TrimRight(p.BaseURL, "/")
-		if p.APIKeyEnv != "" {
-			if p.APIKey = getenv(p.APIKeyEnv); p.APIKey == "" {
-				fail("provider %q: environment variable %s is not set", name, p.APIKeyEnv)
-			}
-		}
-		c.Providers[name] = p
+	if len(c.Chat.Nodes) == 0 {
+		fail("chat: at least one node is required")
 	}
-
-	if len(c.Models) == 0 {
-		fail("at least one model is required")
+	if c.Chat.MaxWaiting < 0 {
+		fail("chat: max_waiting must not be negative")
 	}
-	for name, targets := range c.Models {
-		if len(targets) == 0 {
-			fail("model %q: at least one target is required", name)
+	seen := map[string]bool{}
+	for _, n := range c.Chat.Nodes {
+		if n.Name == "" || seen[n.Name] {
+			fail("chat: node names must be set and unique, got %q", n.Name)
 		}
-		var format string
-		for _, t := range targets {
-			p, ok := c.Providers[t.Provider]
-			if !ok {
-				fail("model %q: unknown provider %q", name, t.Provider)
-				continue
-			}
-			if t.Model == "" {
-				fail("model %q: target model is required", name)
-			}
-			if format != "" && p.Type != format {
-				fail("model %q: all targets must use providers of the same type", name)
-			}
-			format = p.Type
-		}
+		seen[n.Name] = true
 	}
 	return errors.Join(errs...)
 }

@@ -1,23 +1,12 @@
 {
   "listen": "127.0.0.1:8080",
   "metrics_listen": "127.0.0.1:9091",
-  "providers": {
-    "anthropic": {
-      "type": "anthropic",
-      "base_url": "https://api.anthropic.com",
-      "api_key_env": "ANTHROPIC_API_KEY"
-    },
-    "local": {
-      "type": "openai",
-      "base_url": "http://localhost:11434/v1"
-    }
-  },
-  "models": {
-    "claude-opus-5-6": [
-      { "provider": "anthropic", "model": "claude-opus-5-6" }
-    ],
-    "local-chat": [
-      { "provider": "local", "model": "your-local-model" }
+  "chat": {
+    "max_waiting": 100,
+    "nodes": [
+      { "name": "chat-1", "url": "http://127.0.0.1:8001", "slots": 4 },
+      { "name": "chat-2", "url": "http://127.0.0.1:8002", "slots": 4 },
+      { "name": "chat-3", "url": "http://127.0.0.1:8003", "slots": 4 }
     ]
   }
 }

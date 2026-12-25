@@ -5,10 +5,13 @@ import (
 	"context"
 	"flag"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 
+	"inference-gateway/internal/balancer"
+	"inference-gateway/internal/common"
 	"inference-gateway/internal/config"
 	"inference-gateway/internal/gateway"
 )
@@ -29,8 +32,17 @@ func run(path string, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	metrics := gateway.NewMetrics()
+	chat, err := balancer.NewFromPool("chat", cfg.Chat, common.NewClient(cfg.ResponseHeaderTimeout()), log, metrics)
+	if err != nil {
+		return err
+	}
+	mux := http.NewServeMux()
+	addRoutes(mux, cfg, chat)
+	g := gateway.New(cfg, log, metrics, mux)
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	context.AfterFunc(ctx, stop) // a second signal kills the process immediately
-	return gateway.Run(ctx, cfg, log)
+	return g.Run(ctx)
 }

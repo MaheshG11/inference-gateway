@@ -1,12 +1,13 @@
 # inference-gateway
 
-One HTTP endpoint in front of several LLM providers. Written in Go; the only
+One HTTP endpoint in front of a pool of chat nodes. Written in Go; the only
 direct dependency is the Prometheus client library.
 
-- **Routing:** public model names map to provider models in the config
-- **Fallback:** the next target is tried on connection errors, 429 and 5xx
+- **Load balancing:** requests are spread over the nodes, with a limit per node
+- **Waiting line:** requests wait for a free node; beyond a limit they get a 503
+- **Retry:** up to 3 attempts on connection errors, 429 and 5xx
 - **Streaming:** server-sent events are flushed as they arrive
-- **Keys:** clients use gateway keys; provider keys stay on the server
+- **Keys:** clients use gateway keys, which are never sent to the nodes
 - **Metrics:** Prometheus metrics and a ready-made Grafana dashboard
 - **Logs:** one JSON line per request, never including prompts or keys
 
@@ -14,52 +15,50 @@ direct dependency is the Prometheus client library.
 
 ```sh
 cp config.example.json config.json   # then edit
-export ANTHROPIC_API_KEY=...         # whatever your config's api_key_env names
 export GATEWAY_API_KEYS=dev-key      # comma-separated
 make run
 ```
 
-Every `api_key_env` in the config must be set, so remove providers you don't use.
 Without `GATEWAY_API_KEYS` the gateway only starts on a loopback address.
 
 ```sh
-curl http://localhost:8080/v1/messages \
-  -H "x-api-key: dev-key" -H "anthropic-version: 2023-06-01" \
-  -H "content-type: application/json" \
-  -d '{"model":"claude-opus-5-6","max_tokens":16000,"messages":[{"role":"user","content":"Hello"}]}'
+curl http://localhost:8080/v1/chat/completions -H "Authorization: Bearer dev-key" \
+  -d '{"model":"my-model","messages":[{"role":"user","content":"Hello"}]}'
 ```
 
 ## API
 
-| Endpoint | Provider type |
+| Endpoint | Handled by |
 |---|---|
-| `POST /v1/chat/completions` | `openai` (any OpenAI-compatible server: vLLM, Ollama, ...) |
-| `POST /v1/messages`, `POST /v1/messages/count_tokens` | `anthropic` |
-| `GET /v1/models` | configured models, OpenAI format |
-| `GET /healthz` | liveness, no auth |
+| `POST /v1/chat/completions` | a chat node |
+| `POST /v1/messages`, `POST /v1/messages/count_tokens` | a chat node |
+| `GET /v1/models` | the gateway; empty for now |
+| `GET /healthz` | the gateway; liveness, no auth |
 
-Requests are passed through in the provider's own format; only `model` is
-rewritten. The gateway does not translate between formats, so a model's targets
-must all have the same provider type.
+Path, query and body are passed to the node unchanged.
 
 ## Config
 
-`base_url` follows each SDK's convention: with `/v1` for `openai`, without it
-for `anthropic`. Targets are tried in order:
-
 ```json
-"chat": [
-  { "provider": "gpu-1", "model": "my-model" },
-  { "provider": "gpu-2", "model": "my-model" }
-]
+"chat": {
+  "max_waiting": 100,
+  "nodes": [
+    { "name": "chat-1", "url": "http://127.0.0.1:8001", "slots": 4 }
+  ]
+}
 ```
+
+`slots` is how many requests a node handles at once. `url` has no `/v1`, because
+the client's path is appended. Any node may get any request, so all nodes must
+serve the same models.
 
 Optional: `listen` (`127.0.0.1:8080`), `metrics_listen` (`127.0.0.1:9091`),
 `max_body_bytes` (32 MiB),
 `response_header_timeout_seconds` (600).
 
-Fallback happens only before a response starts. A stream that breaks midway is
-closed, not retried.
+With `"stream": true` the answer is passed on as it arrives, so a stream that
+breaks midway is closed, not retried. Otherwise the gateway reads the whole
+answer first and can retry it.
 
 ## Monitoring
 
@@ -92,8 +91,8 @@ separate from the public API. Set it to `""` to turn it off.
 | `gateway_broken_responses_total` | provider, model |
 | `gateway_requests_in_flight` | |
 
-`model` is the public name from the config, and is empty for requests rejected
-before routing.
+For now `model` holds the pool name (`chat`) and `provider` the node name. Both
+are empty for requests that never got a node.
 
 ## Develop
 

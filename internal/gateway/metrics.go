@@ -66,12 +66,18 @@ func (m *Metrics) Handler() http.Handler {
 	return promhttp.HandlerFor(m.reg, promhttp.HandlerOpts{})
 }
 
-func (m *Metrics) attempt(provider, model string, resp *http.Response) {
+// Attempt counts one try at a provider. resp is nil if there was no response.
+func (m *Metrics) Attempt(provider, model string, resp *http.Response) {
 	code := "error"
 	if resp != nil {
 		code = strconv.Itoa(resp.StatusCode)
 	}
 	m.upstream.WithLabelValues(provider, model, code).Inc()
+}
+
+// Broken counts a response that the provider cut off after it had started.
+func (m *Metrics) Broken(provider, model string) {
+	m.broken.WithLabelValues(provider, model).Inc()
 }
 
 // observe records a finished request.
