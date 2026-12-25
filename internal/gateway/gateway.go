@@ -3,10 +3,12 @@
 package gateway
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -23,6 +25,47 @@ type Gateway struct {
 	metrics *Metrics
 	client  *http.Client
 	keys    [][sha256.Size]byte
+}
+
+// Run serves the gateway, and its metrics if enabled, until ctx is cancelled
+// or a server fails. On cancellation it drains requests before returning.
+func Run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
+	if len(cfg.ClientKeys) == 0 {
+		log.Warn("GATEWAY_API_KEYS is not set; accepting unauthenticated local requests")
+	}
+	metrics := NewMetrics()
+	srv := &http.Server{
+		Addr:              cfg.Listen,
+		Handler:           New(cfg, log, metrics),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+		// No WriteTimeout: it would cut off long streams.
+	}
+
+	errc := make(chan error, 2)
+	if cfg.MetricsListen != "" {
+		mux := http.NewServeMux()
+		mux.Handle("GET /metrics", metrics.Handler())
+		msrv := &http.Server{Addr: cfg.MetricsListen, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+		go func() { errc <- msrv.ListenAndServe() }()
+		defer msrv.Close() // stays up while requests drain
+		log.Info("serving metrics", "addr", cfg.MetricsListen)
+	}
+	go func() { errc <- srv.ListenAndServe() }()
+	log.Info("listening", "addr", cfg.Listen, "models", len(cfg.Models))
+
+	select {
+	case err := <-errc:
+		return err
+	case <-ctx.Done():
+	}
+	log.Info("shutting down, draining requests")
+	sctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(sctx); err != nil {
+		return errors.Join(err, srv.Close())
+	}
+	return nil
 }
 
 // New returns the gateway's HTTP handler.
