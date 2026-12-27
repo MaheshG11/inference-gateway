@@ -3,6 +3,7 @@ package common
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -40,6 +41,26 @@ func WriteError(w http.ResponseWriter, format string, status int, typ, msg strin
 		body["type"] = "error"
 	}
 	WriteJSON(w, status, body)
+}
+
+// NotImplemented answers a request whose handler is still a skeleton.
+func NotImplemented(w http.ResponseWriter, what string) {
+	WriteError(w, config.OpenAI, http.StatusNotImplemented, "api_error", what+" is not implemented yet")
+}
+
+// ReadJSON decodes a body of at most limit bytes into v. If that fails it
+// answers the request itself and returns false.
+func ReadJSON(w http.ResponseWriter, r *http.Request, limit int64, v any) bool {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+		WriteError(w, config.OpenAI, http.StatusRequestEntityTooLarge, "invalid_request_error", "request body too large")
+		return false
+	}
+	if err != nil || json.Unmarshal(body, v) != nil {
+		WriteError(w, config.OpenAI, http.StatusBadRequest, "invalid_request_error", "request body is not the expected JSON")
+		return false
+	}
+	return true
 }
 
 // Retryable reports whether a response with this status is worth another try.

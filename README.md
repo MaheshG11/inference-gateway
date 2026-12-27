@@ -85,6 +85,19 @@ A 200 is remembered for `auth.session_ttl_seconds` (60), so a logout can take
 that long to reach chat. `auth.session_cache_gb` (0.1) limits the memory for it.
 Chat nodes get the `session_id` in the URL, but never the token.
 
+## Workers
+
+```sh
+make build
+./bin/authworker                          # 127.0.0.1:8101
+./bin/chatworker                          # 127.0.0.1:8001
+./bin/chatworker -listen 127.0.0.1:8002   # one per node in the config
+```
+
+Both are skeletons: they check requests, then answer 501. They trust their
+caller, so only the gateway should be able to reach them. Chat workers support
+only the OpenAI format.
+
 ## Monitoring
 
 ```sh

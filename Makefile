@@ -1,7 +1,7 @@
 .PHONY: build run test check
 
 build:
-	go build -o bin/gateway ./cmd/gateway
+	go build -o bin/ ./cmd/...
 
 run: build
 	./bin/gateway -config config.json
