@@ -52,7 +52,14 @@ type Node struct {
 // Auth is the one node that handles login, sign-up and sessions.
 type Auth struct {
 	URL string `json:"url"` // without /v1, like Node.URL
+	// SessionTTLSeconds is how long the node's yes to a chat session is used
+	// before it is asked again, and so how long a logout can take to reach chat.
+	SessionTTLSeconds int `json:"session_ttl_seconds"`
+	// SessionCacheGB limits the memory for remembering those answers.
+	SessionCacheGB float64 `json:"session_cache_gb"`
 }
+
+func (a Auth) SessionTTL() time.Duration { return time.Duration(a.SessionTTLSeconds) * time.Second }
 
 func (c *Config) ResponseHeaderTimeout() time.Duration {
 	return time.Duration(c.ResponseHeaderTimeoutSeconds) * time.Second
@@ -71,6 +78,7 @@ func Load(path string, getenv func(string) string) (*Config, error) {
 		MetricsListen:                "127.0.0.1:9091",
 		ResponseHeaderTimeoutSeconds: 600,
 		MaxBodyBytes:                 32 << 20,
+		Auth:                         Auth{SessionTTLSeconds: 60, SessionCacheGB: 0.1},
 	}
 	dec := json.NewDecoder(f)
 	dec.DisallowUnknownFields()
@@ -89,7 +97,7 @@ func Load(path string, getenv func(string) string) (*Config, error) {
 }
 
 // validate reports every problem at once. Node URLs and slots are checked when
-// the workers are created.
+// the workers are created, and the session settings by the session package.
 func (c *Config) validate() error {
 	var errs []error
 	fail := func(format string, a ...any) { errs = append(errs, fmt.Errorf(format, a...)) }

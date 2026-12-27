@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func load(t *testing.T, body string, env map[string]string) (*Config, error) {
@@ -26,8 +27,8 @@ func TestExampleConfigIsValid(t *testing.T) {
 	if len(c.Chat.Nodes) != 3 {
 		t.Errorf("got %d chat nodes, want 3", len(c.Chat.Nodes))
 	}
-	if c.Auth.URL == "" {
-		t.Error("no auth node")
+	if c.Auth.URL == "" || c.Auth.SessionTTL() != time.Minute || c.Auth.SessionCacheGB != 0.1 {
+		t.Errorf("auth node missing or defaults lost: %+v", c.Auth)
 	}
 	if len(c.ClientKeys) != 2 || c.ClientKeys[1] != "b" {
 		t.Errorf("keys not resolved: %+v", c)

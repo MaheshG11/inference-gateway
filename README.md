@@ -7,9 +7,9 @@ direct dependency is the Prometheus client library.
 - **Waiting line:** requests wait for a free node; beyond a limit they get a 503
 - **Retry:** up to 3 attempts on connection errors, 429 and 5xx
 - **Streaming:** server-sent events are flushed as they arrive
-- **Keys:** clients use gateway keys, which are never sent to the nodes
+- **Sessions:** chat needs a logged-in user and a chat session of that user
 - **Metrics:** Prometheus metrics and a ready-made Grafana dashboard
-- **Logs:** one JSON line per request, never including prompts or keys
+- **Logs:** one JSON line per request, never including prompts, keys or tokens
 
 ## Run
 
@@ -19,10 +19,11 @@ export GATEWAY_API_KEYS=dev-key      # comma-separated
 make run
 ```
 
-Without `GATEWAY_API_KEYS` the gateway only starts on a loopback address.
+Gateway keys are only used for `/v1/models`. Without them the gateway only
+starts on a loopback address.
 
 ```sh
-curl http://localhost:8080/v1/chat/completions -H "Authorization: Bearer dev-key" \
+curl 'http://localhost:8080/v1/chat/completions?session_id=ID' -b 'user_token=TOKEN' \
   -d '{"model":"my-model","messages":[{"role":"user","content":"Hello"}]}'
 ```
 
@@ -30,10 +31,10 @@ curl http://localhost:8080/v1/chat/completions -H "Authorization: Bearer dev-key
 
 | Endpoint | Handled by |
 |---|---|
-| `POST /v1/chat/completions` | a chat node |
-| `POST /v1/messages`, `POST /v1/messages/count_tokens` | a chat node |
+| `POST /v1/chat/completions` | a chat node; needs a session |
+| `POST /v1/messages`, `POST /v1/messages/count_tokens` | a chat node; needs a session |
 | `POST /v1/auth/signup`, `/v1/auth/login`, `/v1/auth/sessions` | the auth node; no gateway key |
-| `GET /v1/models` | the gateway; empty for now |
+| `GET /v1/models` | the gateway; needs a gateway key; empty for now |
 | `GET /healthz` | the gateway; liveness, no auth |
 
 Path, query and body are passed to the node unchanged.
@@ -66,6 +67,23 @@ There is one auth node. Its requests are never retried, because a repeated
 sign-up could run twice, and fail with 502 after 10 seconds. It is the only node
 that gets the client's cookies, and the only one that may set them. The auth
 routes are open to anyone, so the auth node must limit password guessing.
+
+### Chat sessions
+
+Every chat request needs the cookie `user_token`, set by the auth node at login,
+and one `session_id` in the URL. The gateway asks the auth node whether they
+belong together, with `GET /v1/auth/verify?session_id=ID` and the cookie:
+
+| Auth node answers | Client gets |
+|---|---|
+| 200 | the chat answer |
+| 401, not logged in | 401 |
+| 403, not this user's session | 403 |
+| anything else, or nothing | 502 |
+
+A 200 is remembered for `auth.session_ttl_seconds` (60), so a logout can take
+that long to reach chat. `auth.session_cache_gb` (0.1) limits the memory for it.
+Chat nodes get the `session_id` in the URL, but never the token.
 
 ## Monitoring
 

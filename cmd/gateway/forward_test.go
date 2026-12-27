@@ -36,7 +36,6 @@ func startWith(t *testing.T, m *gateway.Metrics, maxWaiting int, urls ...string)
 		ResponseHeaderTimeoutSeconds: 5,
 		MaxBodyBytes:                 1 << 10,
 		Chat:                         config.Pool{MaxWaiting: maxWaiting},
-		ClientKeys:                   []string{"client-key"},
 	}
 	for i, u := range urls {
 		cfg.Chat.Nodes = append(cfg.Chat.Nodes, config.Node{Name: fmt.Sprintf("n%d", i+1), URL: u, Slots: 1})
@@ -47,16 +46,23 @@ func startWith(t *testing.T, m *gateway.Metrics, maxWaiting int, urls ...string)
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	addRoutes(mux, cfg, chat, nil, log) // the auth routes have their own tests
+	// Every user may use every session.
+	sessions := newSessions(t, fakeNode(t, func(http.ResponseWriter, *http.Request) {}))
+	addChatRoutes(mux, chat, sessions, cfg.MaxBodyBytes, log)
 	s := httptest.NewServer(gateway.New(cfg, log, m, mux))
 	t.Cleanup(s.Close)
 	return s.URL
 }
 
+// post sends a request as a logged-in user with a session, unless url or hdr say
+// otherwise.
 func post(t *testing.T, url, body string, hdr map[string]string) *http.Response {
 	t.Helper()
 	req, _ := http.NewRequestWithContext(t.Context(), "POST", url, strings.NewReader(body))
-	req.Header.Set("Authorization", "Bearer client-key")
+	if req.URL.RawQuery == "" {
+		req.URL.RawQuery = "session_id=s1"
+	}
+	req.Header.Set("Cookie", "user_token=t1")
 	for k, v := range hdr {
 		req.Header.Set(k, v)
 	}
@@ -73,15 +79,15 @@ const down = "http://127.0.0.1:1"
 func TestRequestReachesNodeUnchanged(t *testing.T) {
 	const body = `{"model":"any","future_field":"<kept>"}`
 	gw := start(t, 0, fakeNode(t, func(w http.ResponseWriter, r *http.Request) {
-		if got, _ := io.ReadAll(r.Body); r.URL.Path != "/v1/messages" || string(got) != body {
-			t.Errorf("node got %s %s", r.URL.Path, got)
+		if got, _ := io.ReadAll(r.Body); r.URL.String() != "/v1/messages?beta=true&session_id=s1" || string(got) != body {
+			t.Errorf("node got %s %s", r.URL, got)
 		}
 		if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" || r.Header.Get("Anthropic-Version") != "v" {
 			t.Errorf("wrong headers: %v", r.Header)
 		}
 		w.Header().Set("Set-Cookie", "node=1")
 	}))
-	resp := post(t, gw+"/v1/messages", body, map[string]string{"Anthropic-Version": "v", "Cookie": "token=t1"})
+	resp := post(t, gw+"/v1/messages?beta=true&session_id=s1", body, map[string]string{"Anthropic-Version": "v", "Authorization": "Bearer x"})
 	if resp.StatusCode != 200 || resp.Header.Get("Set-Cookie") != "" {
 		t.Errorf("got %d with cookie %q, want 200 without one", resp.StatusCode, resp.Header.Get("Set-Cookie"))
 	}

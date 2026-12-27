@@ -9,11 +9,13 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"inference-gateway/internal/balancer"
 	"inference-gateway/internal/common"
 	"inference-gateway/internal/config"
+	"inference-gateway/internal/session"
 	"inference-gateway/internal/worker"
 )
 
@@ -21,22 +23,35 @@ import (
 // anyone, so they must not accept large bodies.
 const maxAuthBody = 64 << 10
 
-// addRoutes maps each public endpoint to its handler. Add new endpoints here;
-// everything except health checks and the auth node's routes should go through
-// auth.
-func addRoutes(mux *http.ServeMux, cfg *config.Config, chat *balancer.Balancer, authNode *worker.Worker, log *slog.Logger) {
+// The add functions below map each public endpoint to its handler. Each takes
+// only what its own routes need; main calls them all.
+
+// addGatewayRoutes adds the routes that the gateway answers itself.
+func addGatewayRoutes(mux *http.ServeMux, clientKeys []string) {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Write([]byte("ok\n"))
 	})
-	// No gateway key here: a new user has none yet. The auth node decides.
-	mux.HandleFunc("POST /v1/auth/signup", authHandler(authNode, log))
-	mux.HandleFunc("POST /v1/auth/login", authHandler(authNode, log))
-	mux.HandleFunc("POST /v1/auth/sessions", authHandler(authNode, log))
+	mux.Handle("GET /v1/models", auth(clientKeys, config.OpenAI, listModels))
+}
 
-	mux.Handle("GET /v1/models", auth(cfg.ClientKeys, config.OpenAI, listModels))
-	mux.Handle("POST /v1/chat/completions", auth(cfg.ClientKeys, config.OpenAI, chatHandler(chat, config.OpenAI, cfg.MaxBodyBytes)))
-	mux.Handle("POST /v1/messages", auth(cfg.ClientKeys, config.Anthropic, chatHandler(chat, config.Anthropic, cfg.MaxBodyBytes)))
-	mux.Handle("POST /v1/messages/count_tokens", auth(cfg.ClientKeys, config.Anthropic, chatHandler(chat, config.Anthropic, cfg.MaxBodyBytes)))
+// addAuthRoutes adds the routes that go to the auth node. They are open to
+// anyone: a new user has no key or token yet, so the auth node decides.
+func addAuthRoutes(mux *http.ServeMux, node *worker.Worker, log *slog.Logger) {
+	h := authHandler(node, log)
+	mux.HandleFunc("POST /v1/auth/signup", h)
+	mux.HandleFunc("POST /v1/auth/login", h)
+	mux.HandleFunc("POST /v1/auth/sessions", h)
+}
+
+// addChatRoutes adds the routes that go to a chat node. All of them need a
+// logged-in user with a chat session.
+func addChatRoutes(mux *http.ServeMux, chat *balancer.Balancer, sessions *session.Checker, maxBody int64, log *slog.Logger) {
+	handler := func(format string) http.HandlerFunc {
+		return withSession(sessions, format, log, chatHandler(chat, format, maxBody))
+	}
+	mux.HandleFunc("POST /v1/chat/completions", handler(config.OpenAI))
+	mux.HandleFunc("POST /v1/messages", handler(config.Anthropic))
+	mux.HandleFunc("POST /v1/messages/count_tokens", handler(config.Anthropic))
 }
 
 // auth accepts one of keys as a bearer token or in x-api-key, so both OpenAI
@@ -65,6 +80,39 @@ func auth(keys []string, format string, next http.HandlerFunc) http.Handler {
 		}
 		next(w, r)
 	})
+}
+
+// withSession calls next only if the user_token cookie belongs to a user who may
+// use the chat session in the session_id query parameter.
+func withSession(sessions *session.Checker, format string, log *slog.Logger, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		// The node gets this query unchanged. With two IDs in it, the node could
+		// use the one that was not checked here.
+		query, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil || len(query["session_id"]) != 1 {
+			common.WriteError(w, format, http.StatusBadRequest, "invalid_request_error", "the URL needs exactly one session_id")
+			return
+		}
+		var token string
+		if c, err := r.Cookie(session.CookieName); err == nil {
+			token = c.Value
+		}
+		err = sessions.Check(r.Context(), query.Get("session_id"), token)
+		switch {
+		case err == nil:
+			next(w, r)
+		case errors.Is(err, session.ErrBadID):
+			common.WriteError(w, format, http.StatusBadRequest, "invalid_request_error", err.Error())
+		case errors.Is(err, session.ErrNotLoggedIn):
+			common.WriteError(w, format, http.StatusUnauthorized, "authentication_error", err.Error())
+		case errors.Is(err, session.ErrForbidden):
+			common.WriteError(w, format, http.StatusForbidden, "permission_error", err.Error())
+		case r.Context().Err() != nil: // client went away
+		default:
+			log.Warn("session check failed", "error", err)
+			common.WriteError(w, format, http.StatusBadGateway, "api_error", "could not check the session")
+		}
+	}
 }
 
 // listModels returns an empty list until providers are added.

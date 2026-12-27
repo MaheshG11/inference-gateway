@@ -15,6 +15,7 @@ import (
 	"inference-gateway/internal/common"
 	"inference-gateway/internal/config"
 	"inference-gateway/internal/gateway"
+	"inference-gateway/internal/session"
 	"inference-gateway/internal/worker"
 )
 
@@ -47,8 +48,14 @@ func run(path string, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	sessions, err := session.New(authNode, cfg.Auth.SessionCacheGB, cfg.Auth.SessionTTL())
+	if err != nil {
+		return err
+	}
 	mux := http.NewServeMux()
-	addRoutes(mux, cfg, chat, authNode, log)
+	addGatewayRoutes(mux, cfg.ClientKeys)
+	addAuthRoutes(mux, authNode, log)
+	addChatRoutes(mux, chat, sessions, cfg.MaxBodyBytes, log)
 	g := gateway.New(cfg, log, metrics, mux)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

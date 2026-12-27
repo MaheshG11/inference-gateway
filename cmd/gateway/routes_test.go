@@ -35,38 +35,42 @@ func TestRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	addRoutes(mux, cfg, chat, authNode, slog.New(slog.DiscardHandler))
+	log := slog.New(slog.DiscardHandler)
+	addGatewayRoutes(mux, cfg.ClientKeys)
+	addAuthRoutes(mux, authNode, log)
+	addChatRoutes(mux, chat, newSessions(t, up.URL), cfg.MaxBodyBytes, log)
 
-	call := func(method, path, key string) (int, string) {
-		req := httptest.NewRequest(method, path, strings.NewReader(`{}`))
-		req.Header.Set("X-Api-Key", key)
+	call := func(method, path, header, value string) (int, string) {
+		req := httptest.NewRequest(method, path+"?session_id=s1", strings.NewReader(`{}`))
+		req.Header.Set(header, value)
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)
 		return rec.Code, rec.Body.String()
 	}
-	for _, tc := range []struct {
-		method, path, want string
-		public             bool
-	}{
-		{"GET", "/healthz", "ok", true},
-		{"POST", "/v1/auth/signup", "/v1/auth/signup", true},
-		{"POST", "/v1/auth/login", "/v1/auth/login", true},
-		{"POST", "/v1/auth/sessions", "/v1/auth/sessions", true},
-		{"GET", "/v1/models", `"data":[]`, false},
-		{"POST", "/v1/chat/completions", "/v1/chat/completions", false},
-		{"POST", "/v1/messages", "/v1/messages", false},
-		{"POST", "/v1/messages/count_tokens", "/v1/messages/count_tokens", false},
+	const public, key, user = "nothing", "X-Api-Key", "Cookie" // what a route needs
+	for _, tc := range []struct{ method, path, want, needs string }{
+		{"GET", "/healthz", "ok", public},
+		{"POST", "/v1/auth/signup", "/v1/auth/signup", public},
+		{"POST", "/v1/auth/login", "/v1/auth/login", public},
+		{"POST", "/v1/auth/sessions", "/v1/auth/sessions", public},
+		{"GET", "/v1/models", `"data":[]`, key},
+		{"POST", "/v1/chat/completions", "/v1/chat/completions", user},
+		{"POST", "/v1/messages", "/v1/messages", user},
+		{"POST", "/v1/messages/count_tokens", "/v1/messages/count_tokens", user},
 	} {
-		if code, body := call(tc.method, tc.path, "key"); code != 200 || !strings.Contains(body, tc.want) {
-			t.Errorf("%s: got %d %q, want 200 with %q", tc.path, code, body, tc.want)
+		for header, value := range map[string]string{key: "key", user: "user_token=t1"} {
+			code, body := call(tc.method, tc.path, header, value)
+			if tc.needs == public || tc.needs == header {
+				if code != 200 || !strings.Contains(body, tc.want) {
+					t.Errorf("%s with %s: got %d %q, want 200 with %q", tc.path, header, code, body, tc.want)
+				}
+			} else if code != 401 {
+				t.Errorf("%s with only %s: got %d, want 401", tc.path, header, code)
+			}
 		}
-		want := 401
-		if tc.public {
-			want = 200
-		}
-		if code, _ := call(tc.method, tc.path, "wrong"); code != want {
-			t.Errorf("%s with a wrong key: got %d, want %d", tc.path, code, want)
-		}
+	}
+	if code, _ := call("GET", "/v1/auth/verify", user, "user_token=t1"); code != 404 {
+		t.Errorf("clients can reach the session check: got %d, want 404", code)
 	}
 }
 
