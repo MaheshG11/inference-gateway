@@ -26,6 +26,9 @@ func TestExampleConfigIsValid(t *testing.T) {
 	if len(c.Chat.Nodes) != 3 {
 		t.Errorf("got %d chat nodes, want 3", len(c.Chat.Nodes))
 	}
+	if c.Auth.URL == "" {
+		t.Error("no auth node")
+	}
 	if len(c.ClientKeys) != 2 || c.ClientKeys[1] != "b" {
 		t.Errorf("keys not resolved: %+v", c)
 	}
@@ -36,6 +39,7 @@ func TestInvalidConfigs(t *testing.T) {
 	for name, tc := range map[string]struct{ body, want string }{
 		"public without keys": {`{"listen":":8080","chat":{"nodes":[` + node + `]}}`, "GATEWAY_API_KEYS"},
 		"no nodes":            {`{}`, "at least one node"},
+		"no auth node":        {`{"chat":{"nodes":[` + node + `]}}`, "auth: url"},
 		"same name twice":     {`{"chat":{"nodes":[` + node + `,` + node + `]}}`, "unique"},
 		"negative waiting":    {`{"chat":{"max_waiting":-1,"nodes":[` + node + `]}}`, "max_waiting"},
 		"unknown field":       {`{"lisen":"x"}`, "unknown field"},

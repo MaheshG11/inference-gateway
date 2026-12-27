@@ -32,6 +32,7 @@ curl http://localhost:8080/v1/chat/completions -H "Authorization: Bearer dev-key
 |---|---|
 | `POST /v1/chat/completions` | a chat node |
 | `POST /v1/messages`, `POST /v1/messages/count_tokens` | a chat node |
+| `POST /v1/auth/signup`, `/v1/auth/login`, `/v1/auth/sessions` | the auth node; no gateway key |
 | `GET /v1/models` | the gateway; empty for now |
 | `GET /healthz` | the gateway; liveness, no auth |
 
@@ -45,7 +46,8 @@ Path, query and body are passed to the node unchanged.
   "nodes": [
     { "name": "chat-1", "url": "http://127.0.0.1:8001", "slots": 4 }
   ]
-}
+},
+"auth": { "url": "http://127.0.0.1:8101" }
 ```
 
 `slots` is how many requests a node handles at once. `url` has no `/v1`, because
@@ -59,6 +61,11 @@ Optional: `listen` (`127.0.0.1:8080`), `metrics_listen` (`127.0.0.1:9091`),
 With `"stream": true` the answer is passed on as it arrives, so a stream that
 breaks midway is closed, not retried. Otherwise the gateway reads the whole
 answer first and can retry it.
+
+There is one auth node. Its requests are never retried, because a repeated
+sign-up could run twice, and fail with 502 after 10 seconds. It is the only node
+that gets the client's cookies, and the only one that may set them. The auth
+routes are open to anyone, so the auth node must limit password guessing.
 
 ## Monitoring
 

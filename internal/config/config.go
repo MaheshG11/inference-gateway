@@ -28,6 +28,7 @@ type Config struct {
 	MaxBodyBytes                 int64 `json:"max_body_bytes"`
 	// Chat is the pool of nodes that answer chat requests.
 	Chat Pool `json:"chat"`
+	Auth Auth `json:"auth"`
 
 	// ClientKeys are the keys callers may use. Read from GATEWAY_API_KEYS.
 	ClientKeys []string `json:"-"`
@@ -46,6 +47,11 @@ type Node struct {
 	URL  string `json:"url"` // without /v1: the client's path is appended
 	// Slots is how many requests the node handles at the same time.
 	Slots int `json:"slots"`
+}
+
+// Auth is the one node that handles login, sign-up and sessions.
+type Auth struct {
+	URL string `json:"url"` // without /v1, like Node.URL
 }
 
 func (c *Config) ResponseHeaderTimeout() time.Duration {
@@ -103,6 +109,9 @@ func (c *Config) validate() error {
 	}
 	if c.Chat.MaxWaiting < 0 {
 		fail("chat: max_waiting must not be negative")
+	}
+	if c.Auth.URL == "" {
+		fail("auth: url is required")
 	}
 	seen := map[string]bool{}
 	for _, n := range c.Chat.Nodes {

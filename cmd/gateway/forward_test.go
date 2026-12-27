@@ -47,7 +47,7 @@ func startWith(t *testing.T, m *gateway.Metrics, maxWaiting int, urls ...string)
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	addRoutes(mux, cfg, chat)
+	addRoutes(mux, cfg, chat, nil, log) // the auth routes have their own tests
 	s := httptest.NewServer(gateway.New(cfg, log, m, mux))
 	t.Cleanup(s.Close)
 	return s.URL
@@ -76,12 +76,14 @@ func TestRequestReachesNodeUnchanged(t *testing.T) {
 		if got, _ := io.ReadAll(r.Body); r.URL.Path != "/v1/messages" || string(got) != body {
 			t.Errorf("node got %s %s", r.URL.Path, got)
 		}
-		if r.Header.Get("Authorization") != "" || r.Header.Get("Anthropic-Version") != "v" {
+		if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" || r.Header.Get("Anthropic-Version") != "v" {
 			t.Errorf("wrong headers: %v", r.Header)
 		}
+		w.Header().Set("Set-Cookie", "node=1")
 	}))
-	if resp := post(t, gw+"/v1/messages", body, map[string]string{"Anthropic-Version": "v"}); resp.StatusCode != 200 {
-		t.Errorf("status %d", resp.StatusCode)
+	resp := post(t, gw+"/v1/messages", body, map[string]string{"Anthropic-Version": "v", "Cookie": "token=t1"})
+	if resp.StatusCode != 200 || resp.Header.Get("Set-Cookie") != "" {
+		t.Errorf("got %d with cookie %q, want 200 without one", resp.StatusCode, resp.Header.Get("Set-Cookie"))
 	}
 }
 

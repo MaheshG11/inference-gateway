@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"inference-gateway/internal/balancer"
 	"inference-gateway/internal/common"
@@ -29,8 +30,12 @@ func TestRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	authNode, err := newAuthNode(up.URL, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
 	mux := http.NewServeMux()
-	addRoutes(mux, cfg, chat)
+	addRoutes(mux, cfg, chat, authNode, slog.New(slog.DiscardHandler))
 
 	call := func(method, path, key string) (int, string) {
 		req := httptest.NewRequest(method, path, strings.NewReader(`{}`))
@@ -44,6 +49,9 @@ func TestRoutes(t *testing.T) {
 		public             bool
 	}{
 		{"GET", "/healthz", "ok", true},
+		{"POST", "/v1/auth/signup", "/v1/auth/signup", true},
+		{"POST", "/v1/auth/login", "/v1/auth/login", true},
+		{"POST", "/v1/auth/sessions", "/v1/auth/sessions", true},
 		{"GET", "/v1/models", `"data":[]`, false},
 		{"POST", "/v1/chat/completions", "/v1/chat/completions", false},
 		{"POST", "/v1/messages", "/v1/messages", false},

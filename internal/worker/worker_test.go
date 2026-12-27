@@ -110,8 +110,9 @@ func TestProcessReportsUnreachableWorker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.Process(httptest.NewRequest("GET", "/", nil)); err == nil || !strings.Contains(err.Error(), "gpu-1") {
-		t.Errorf("got %v, want an error naming the worker", err)
+	_, err = w.Process(httptest.NewRequest("GET", "/?session_id=s1", nil))
+	if err == nil || !strings.Contains(err.Error(), "gpu-1") || strings.Contains(err.Error(), "s1") {
+		t.Errorf("got %v, want an error naming the worker but not the session", err)
 	}
 }
 

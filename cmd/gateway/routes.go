@@ -1,25 +1,38 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 
 	"inference-gateway/internal/balancer"
 	"inference-gateway/internal/common"
 	"inference-gateway/internal/config"
+	"inference-gateway/internal/worker"
 )
 
+// maxAuthBody is plenty for an email and a password. The auth routes are open to
+// anyone, so they must not accept large bodies.
+const maxAuthBody = 64 << 10
+
 // addRoutes maps each public endpoint to its handler. Add new endpoints here;
-// everything except health checks should go through auth.
-func addRoutes(mux *http.ServeMux, cfg *config.Config, chat *balancer.Balancer) {
+// everything except health checks and the auth node's routes should go through
+// auth.
+func addRoutes(mux *http.ServeMux, cfg *config.Config, chat *balancer.Balancer, authNode *worker.Worker, log *slog.Logger) {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Write([]byte("ok\n"))
 	})
+	// No gateway key here: a new user has none yet. The auth node decides.
+	mux.HandleFunc("POST /v1/auth/signup", authHandler(authNode, log))
+	mux.HandleFunc("POST /v1/auth/login", authHandler(authNode, log))
+	mux.HandleFunc("POST /v1/auth/sessions", authHandler(authNode, log))
+
 	mux.Handle("GET /v1/models", auth(cfg.ClientKeys, config.OpenAI, listModels))
 	mux.Handle("POST /v1/chat/completions", auth(cfg.ClientKeys, config.OpenAI, chatHandler(chat, config.OpenAI, cfg.MaxBodyBytes)))
 	mux.Handle("POST /v1/messages", auth(cfg.ClientKeys, config.Anthropic, chatHandler(chat, config.Anthropic, cfg.MaxBodyBytes)))
@@ -83,4 +96,52 @@ func chatHandler(lb *balancer.Balancer, format string, maxBody int64) http.Handl
 			lb.Forward(w, r, body, format)
 		}
 	}
+}
+
+// authHandler passes the request to the auth node and sends back its answer. It
+// tries only once: the node may have done the work even if its answer was lost,
+// so a retried sign-up could run twice.
+func authHandler(node *worker.Worker, log *slog.Logger) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		body, ok := readBody(w, r, maxAuthBody, config.OpenAI)
+		if !ok {
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		r.ContentLength = int64(len(body))
+
+		var answer []byte
+		resp, err := node.Process(r)
+		if err == nil {
+			defer resp.Body.Close()
+			answer, err = io.ReadAll(resp.Body)
+		}
+		if r.Context().Err() != nil { // client went away
+			return
+		}
+		if err != nil {
+			log.Warn("auth node failed", "error", err)
+			common.WriteError(w, config.OpenAI, http.StatusBadGateway, "api_error", "auth node request failed")
+			return
+		}
+		// CopyHeader drops cookies, but login must be able to set one.
+		w.Header()["Set-Cookie"] = resp.Header["Set-Cookie"]
+		common.CopyHeader(w, resp)
+		w.Write(answer)
+	}
+}
+
+// readBody returns the whole request body. If that fails it answers the client
+// itself and returns false.
+func readBody(w http.ResponseWriter, r *http.Request, limit int64, format string) ([]byte, bool) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	if err == nil {
+		return body, true
+	}
+	status, msg := http.StatusBadRequest, "could not read request body"
+	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+		status, msg = http.StatusRequestEntityTooLarge, "request body too large"
+	}
+	common.WriteError(w, format, status, "invalid_request_error", msg)
+	return nil, false
 }
