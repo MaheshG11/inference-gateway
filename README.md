@@ -1,8 +1,8 @@
 # inference-gateway
 
-One HTTP endpoint in front of a pool of chat nodes. Written in Go; the only
-direct dependencies are the Prometheus client library and the Postgres driver
-pgx.
+One HTTP endpoint in front of a pool of chat nodes. Written in Go; the direct
+dependencies are the Prometheus client library, the Postgres driver pgx, Scylla's
+version of the driver gocql, and golang.org/x/crypto.
 
 - **Load balancing:** requests are spread over the nodes, with a limit per node
 - **Waiting line:** requests wait for a free node; beyond a limit they get a 503
@@ -110,6 +110,8 @@ longest ago is dropped and asked for again when needed.
 make build
 export DATABASE_URL='postgres://USER:PASSWORD@localhost:5432/NAME'
 ./bin/authworker                          # 127.0.0.1:8101
+make scylla-up                            # see Scylla below
+export SCYLLA_HOSTS=172.28.42.11,172.28.42.12,172.28.42.13
 ./bin/chatworker                          # 127.0.0.1:8001
 ./bin/chatworker -listen 127.0.0.1:8002   # one per node in the config
 ```
@@ -126,9 +128,33 @@ Sign-up and login take `{"email": "...", "password": "..."}`:
 A login lasts 7 days. A user can be logged in on 5 devices; one more ends the
 oldest login. The cookie is only sent over HTTPS, or to localhost.
 
-The chat worker is a skeleton: it checks requests, then answers 501. Both trust
-their caller, so only the gateway should be able to reach them. Chat workers support
-only the OpenAI format.
+The chat worker needs Scylla and creates its keyspace `chat` and the tables at the
+start. `SCYLLA_HOSTS` names some of the nodes; one that is up is enough to find the
+others. The keyspace keeps 3 copies of every row, so the cluster needs at least 3 nodes.
+
+| Route | Answers |
+|---|---|
+| `POST /v1/chat/sessions` | 201 with the `session_id` |
+| `GET /v1/chat/sessions/ID` | 200 with the `user_id` of the owner; 404 if there is no such session; only for the gateway |
+| `POST /v1/chat/completions` | 501 for now, after checking the request |
+
+Both workers trust their caller, so only the gateway should be able to reach them.
+Chat workers support only the OpenAI format.
+
+## Scylla
+
+`internal/chatdb` stores chat sessions and messages in ScyllaDB, with the tables in
+`schema.cql`. The chat worker uses it for sessions, but does not save messages yet.
+For development, Docker runs a cluster of 3 nodes on this machine:
+
+```sh
+make scylla-up       # starts it and waits until it is ready
+make scylla-status   # UN means up and normal
+make scylla-down     # stops it and keeps the data
+```
+
+The nodes are at 172.28.42.11 to .13, port 9042, reachable only from this machine
+and without a password.
 
 ## Monitoring
 
@@ -174,4 +200,12 @@ They work in a temporary schema of their own and remove it afterwards:
 
 ```sh
 export TEST_DATABASE_URL='postgres://USER:PASSWORD@localhost:5432/NAME'
+```
+
+The chat database tests need the Scylla cluster and are skipped without it. They
+use a temporary keyspace in the same way:
+
+```sh
+make scylla-up
+export TEST_SCYLLA_HOSTS=172.28.42.11,172.28.42.12,172.28.42.13
 ```

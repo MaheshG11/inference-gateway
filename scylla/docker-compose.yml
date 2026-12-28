@@ -1,0 +1,49 @@
+# A Scylla cluster of 3 nodes for development. Start it with: make scylla-up
+#
+# No ports are published: on Linux this machine reaches the nodes directly at
+# 172.28.42.11 to .13, and nothing listens on the network outside. There are no
+# passwords, so keep it that way.
+name: gateway-scylla
+
+x-node: &node
+  image: scylladb/scylla:2026.1.18
+  stop_grace_period: 1m # time to write everything to disk
+  healthcheck:
+    # Healthy once the node answers queries, which is after it joined the cluster.
+    test: ["CMD-SHELL", "cqlsh $$(hostname -i) -e 'SELECT key FROM system.local'"]
+    interval: 5s
+    timeout: 10s
+    retries: 40
+
+# Each node is in a rack of its own: Scylla puts the copies of a row in different
+# racks. seeds is the node that a new one asks to join the cluster.
+services:
+  scylla-1:
+    <<: *node
+    command: ["--seeds=172.28.42.11", "--smp=1", "--memory=1G", "--overprovisioned=1", "--developer-mode=1", "--dc=dc1", "--rack=r1"]
+    networks: { scylla: { ipv4_address: 172.28.42.11 } }
+    volumes: ["data-1:/var/lib/scylla"]
+
+  # The nodes join one after the other.
+  scylla-2:
+    <<: *node
+    command: ["--seeds=172.28.42.11", "--smp=1", "--memory=1G", "--overprovisioned=1", "--developer-mode=1", "--dc=dc1", "--rack=r2"]
+    networks: { scylla: { ipv4_address: 172.28.42.12 } }
+    volumes: ["data-2:/var/lib/scylla"]
+    depends_on: { scylla-1: { condition: service_healthy } }
+
+  scylla-3:
+    <<: *node
+    command: ["--seeds=172.28.42.11", "--smp=1", "--memory=1G", "--overprovisioned=1", "--developer-mode=1", "--dc=dc1", "--rack=r3"]
+    networks: { scylla: { ipv4_address: 172.28.42.13 } }
+    volumes: ["data-3:/var/lib/scylla"]
+    depends_on: { scylla-2: { condition: service_healthy } }
+
+networks:
+  scylla:
+    ipam: { config: [{ subnet: 172.28.42.0/24 }] }
+
+volumes:
+  data-1:
+  data-2:
+  data-3:
