@@ -40,7 +40,7 @@ func run(path string, log *slog.Logger) error {
 		return err
 	}
 	metrics := gateway.NewMetrics()
-	chat, err := balancer.NewFromPool("chat", cfg.Chat, common.NewClient(cfg.ResponseHeaderTimeout()), log, metrics)
+	chat, err := balancer.NewFromPool("chat", cfg.Chat, common.NewClient(cfg.ResponseHeaderTimeout()), log, metrics, session.UserHeader)
 	if err != nil {
 		return err
 	}
@@ -52,10 +52,14 @@ func run(path string, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	chats, err := session.NewChats(chat, cfg.ChatSessionCacheGB)
+	if err != nil {
+		return err
+	}
 	mux := http.NewServeMux()
 	addGatewayRoutes(mux, cfg.ClientKeys)
-	addAuthRoutes(mux, authNode, log)
-	addChatRoutes(mux, chat, sessions, cfg.MaxBodyBytes, log)
+	addAuthRoutes(mux, authNode, sessions, log)
+	addChatRoutes(mux, chat, sessions, chats, cfg.MaxBodyBytes, log)
 	g := gateway.New(cfg, log, metrics, mux)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

@@ -32,9 +32,9 @@ curl 'http://localhost:8080/v1/chat/completions?session_id=ID' -b 'user_token=TO
 
 | Endpoint | Handled by |
 |---|---|
-| `POST /v1/chat/completions` | a chat node; needs a session |
-| `POST /v1/messages`, `POST /v1/messages/count_tokens` | a chat node; needs a session |
-| `POST /v1/chat/sessions` | not built yet: answers 501 |
+| `POST /v1/chat/sessions` | a chat node; needs a login |
+| `POST /v1/chat/completions` | a chat node; needs a login and a chat session |
+| `POST /v1/messages`, `POST /v1/messages/count_tokens` | a chat node; needs a login and a chat session |
 | `POST /v1/auth/signup`, `/v1/auth/login`, `/v1/auth/logout` | the auth node; no gateway key |
 | `GET /v1/models` | the gateway; needs a gateway key; empty for now |
 | `GET /healthz` | the gateway; liveness, no auth |
@@ -70,22 +70,38 @@ sign-up could run twice, and fail with 502 after 10 seconds. It is the only node
 that gets the client's cookies, and the only one that may set them. The auth
 routes are open to anyone, so the auth node must limit password guessing.
 
-### Chat sessions
+### Logins and chat sessions
 
-Every chat request needs the cookie `user_token`, set by the auth node at login,
-and one `session_id` in the URL. The gateway asks the auth node whether they
-belong together, with `GET /v1/auth/verify?session_id=ID` and the cookie:
+The auth node only knows users and logins. Every chat request needs the cookie
+`user_token`, which it sets at login. The gateway asks it whose token that is,
+with `GET /v1/auth/verify` and the cookie:
 
 | Auth node answers | Client gets |
 |---|---|
-| 200 | the chat answer |
+| 200 and `{"user_id": "ID"}` | the chat node's answer |
 | 401, not logged in | 401 |
-| 403, not this user's session | 403 |
 | anything else, or nothing | 502 |
 
-A 200 is remembered for `auth.session_ttl_seconds` (60), so a logout can take
-that long to reach chat. `auth.session_cache_gb` (0.1) limits the memory for it.
-Chat nodes get the `session_id` in the URL, but never the token.
+A 200 is remembered for `auth.session_ttl_seconds` (300). A logout through this
+gateway ends that at once, but blocking a user can take that long to reach chat.
+`auth.session_cache_gb` (0.1) limits the memory for it.
+
+Chat nodes get the user's ID in the header `X-User-Id`, never the token. The
+gateway replaces that header if a client sends it.
+
+Every chat request also needs one `session_id` in the URL. The gateway asks any
+chat node whose session that is, with `GET /v1/chat/sessions/ID`:
+
+| Chat node answers | Client gets |
+|---|---|
+| 200 and `{"user_id": "ID"}`, the same user | the chat answer |
+| 200, another user | 403 |
+| 404, no such session | 404 |
+| anything else, or nothing | 502 |
+
+An owner never changes, so a 200 is remembered without expiry.
+`chat_session_cache_gb` (0.1) limits the memory; when it is full, the session used
+longest ago is dropped and asked for again when needed.
 
 ## Workers
 

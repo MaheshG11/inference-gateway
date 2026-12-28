@@ -20,9 +20,8 @@ func TestRoutes(t *testing.T) {
 		"logout":                {"POST", "/v1/auth/logout", "user_token=t", "", 501},
 		"logout, no token":      {"POST", "/v1/auth/logout", "x=y", "", 401},
 		"no chat sessions here": {"POST", "/v1/auth/sessions", "user_token=t", "", 404},
-		"verify":                {"GET", "/v1/auth/verify?session_id=s", "user_token=t", "", 501},
-		"verify, no token":      {"GET", "/v1/auth/verify?session_id=s", "", "", 401},
-		"verify, no session ID": {"GET", "/v1/auth/verify", "user_token=t", "", 400},
+		"verify":                {"GET", "/v1/auth/verify", "user_token=t", "", 501},
+		"verify, no token":      {"GET", "/v1/auth/verify", "", "", 401},
 	} {
 		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
 		req.Header.Set("Cookie", tc.cookie)

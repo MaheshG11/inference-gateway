@@ -15,6 +15,7 @@ import (
 	"inference-gateway/internal/common"
 	"inference-gateway/internal/config"
 	"inference-gateway/internal/gateway"
+	"inference-gateway/internal/session"
 )
 
 func fakeNode(t *testing.T, h http.HandlerFunc) string {
@@ -41,14 +42,16 @@ func startWith(t *testing.T, m *gateway.Metrics, maxWaiting int, urls ...string)
 		cfg.Chat.Nodes = append(cfg.Chat.Nodes, config.Node{Name: fmt.Sprintf("n%d", i+1), URL: u, Slots: 1})
 	}
 	log := slog.New(slog.DiscardHandler)
-	chat, err := balancer.NewFromPool("chat", cfg.Chat, common.NewClient(cfg.ResponseHeaderTimeout()), log, m)
+	chat, err := balancer.NewFromPool("chat", cfg.Chat, common.NewClient(cfg.ResponseHeaderTimeout()), log, m, session.UserHeader)
 	if err != nil {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	// Every user may use every session.
-	sessions := newSessions(t, fakeNode(t, func(http.ResponseWriter, *http.Request) {}))
-	addChatRoutes(mux, chat, sessions, cfg.MaxBodyBytes, log)
+	// Everyone is alice.
+	sessions := newSessions(t, fakeNode(t, func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, `{"user_id":"alice"}`)
+	}))
+	addChatRoutes(mux, chat, sessions, newChats(t, askFunc(everyChatIsAlices)), cfg.MaxBodyBytes, log)
 	s := httptest.NewServer(gateway.New(cfg, log, m, mux))
 	t.Cleanup(s.Close)
 	return s.URL
@@ -82,7 +85,7 @@ func TestRequestReachesNodeUnchanged(t *testing.T) {
 		if got, _ := io.ReadAll(r.Body); r.URL.String() != "/v1/messages?beta=true&session_id=s1" || string(got) != body {
 			t.Errorf("node got %s %s", r.URL, got)
 		}
-		if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" || r.Header.Get("Anthropic-Version") != "v" {
+		if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" || r.Header.Get("Anthropic-Version") != "v" || r.Header.Get(session.UserHeader) != "alice" {
 			t.Errorf("wrong headers: %v", r.Header)
 		}
 		w.Header().Set("Set-Cookie", "node=1")

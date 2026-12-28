@@ -13,11 +13,24 @@ import (
 	"inference-gateway/internal/common"
 	"inference-gateway/internal/config"
 	"inference-gateway/internal/gateway"
+	"inference-gateway/internal/session"
 )
 
 func TestRoutes(t *testing.T) {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, r.URL.Path)
+		if r.URL.Path == "/v1/auth/verify" {
+			io.WriteString(w, `{"user_id":"alice"}`)
+			return
+		}
+		if r.URL.Path == "/v1/chat/sessions/bobs" {
+			io.WriteString(w, `{"user_id":"bob"}`)
+			return
+		}
+		if r.URL.Path == "/v1/chat/sessions/s1" {
+			io.WriteString(w, `{"user_id":"alice"}`)
+			return
+		}
+		io.WriteString(w, r.URL.Path+" for "+r.Header.Get(session.UserHeader))
 	}))
 	defer up.Close()
 	cfg := &config.Config{
@@ -26,7 +39,7 @@ func TestRoutes(t *testing.T) {
 		Chat:                         config.Pool{Nodes: []config.Node{{Name: "n", URL: up.URL, Slots: 1}}},
 		ClientKeys:                   []string{"key"},
 	}
-	chat, err := balancer.NewFromPool("chat", cfg.Chat, common.NewClient(cfg.ResponseHeaderTimeout()), slog.New(slog.DiscardHandler), gateway.NewMetrics())
+	chat, err := balancer.NewFromPool("chat", cfg.Chat, common.NewClient(cfg.ResponseHeaderTimeout()), slog.New(slog.DiscardHandler), gateway.NewMetrics(), session.UserHeader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,8 +50,9 @@ func TestRoutes(t *testing.T) {
 	mux := http.NewServeMux()
 	log := slog.New(slog.DiscardHandler)
 	addGatewayRoutes(mux, cfg.ClientKeys)
-	addAuthRoutes(mux, authNode, log)
-	addChatRoutes(mux, chat, newSessions(t, up.URL), cfg.MaxBodyBytes, log)
+	sessions := newSessions(t, up.URL)
+	addAuthRoutes(mux, authNode, sessions, log)
+	addChatRoutes(mux, chat, sessions, newChats(t, chat), cfg.MaxBodyBytes, log)
 
 	call := func(method, path, header, value string) (int, string) {
 		req := httptest.NewRequest(method, path+"?session_id=s1", strings.NewReader(`{}`))
@@ -54,9 +68,10 @@ func TestRoutes(t *testing.T) {
 		{"POST", "/v1/auth/login", "/v1/auth/login", public},
 		{"POST", "/v1/auth/logout", "/v1/auth/logout", public},
 		{"GET", "/v1/models", `"data":[]`, key},
-		{"POST", "/v1/chat/completions", "/v1/chat/completions", user},
-		{"POST", "/v1/messages", "/v1/messages", user},
-		{"POST", "/v1/messages/count_tokens", "/v1/messages/count_tokens", user},
+		{"POST", "/v1/chat/sessions", "/v1/chat/sessions for alice", user},
+		{"POST", "/v1/chat/completions", "/v1/chat/completions for alice", user},
+		{"POST", "/v1/messages", "/v1/messages for alice", user},
+		{"POST", "/v1/messages/count_tokens", "/v1/messages/count_tokens for alice", user},
 	} {
 		for header, value := range map[string]string{key: "key", user: "user_token=t1"} {
 			code, body := call(tc.method, tc.path, header, value)
@@ -69,15 +84,23 @@ func TestRoutes(t *testing.T) {
 			}
 		}
 	}
+	for _, path := range []string{"/v1/chat/completions", "/v1/messages", "/v1/messages/count_tokens"} {
+		req := httptest.NewRequest("POST", path+"?session_id=bobs", strings.NewReader(`{}`))
+		req.Header.Set("Cookie", "user_token=t1")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != 403 {
+			t.Errorf("%s in another user's session: got %d, want 403", path, rec.Code)
+		}
+	}
 	if code, _ := call("GET", "/v1/auth/verify", user, "user_token=t1"); code != 404 {
 		t.Errorf("clients can reach the session check: got %d, want 404", code)
 	}
+	if code, body := call("GET", "/v1/chat/sessions/s1", user, "user_token=t1"); code < 400 {
+		t.Errorf("clients can ask who owns a chat session: got %d %s", code, body)
+	}
 	if code, _ := call("POST", "/v1/auth/sessions", user, "user_token=t1"); code != 404 {
 		t.Errorf("auth still has chat sessions: got %d, want 404", code)
-	}
-	// The node would answer 200, so 501 shows that the request did not reach it.
-	if code, _ := call("POST", "/v1/chat/sessions", user, "user_token=t1"); code != 501 {
-		t.Errorf("creating a chat session: got %d, want 501", code)
 	}
 }
 

@@ -3,8 +3,10 @@ package balancer
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -187,5 +189,56 @@ func TestNewFromPoolNamesBadNode(t *testing.T) {
 	_, err := NewFromPool("chat", p, http.DefaultClient, slog.New(slog.DiscardHandler), gateway.NewMetrics())
 	if err == nil || !strings.Contains(err.Error(), `chat: worker "bad"`) {
 		t.Errorf("got %v, want an error naming the pool and node", err)
+	}
+}
+
+func TestAsk(t *testing.T) {
+	node := func(status int, body string) *httptest.Server {
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(status)
+			io.WriteString(w, body)
+		}))
+		t.Cleanup(s.Close)
+		return s
+	}
+	bad, good, missing := node(503, "").URL, node(200, "yes").URL, node(404, "").URL
+	const down = "http://127.0.0.1:1"
+	for name, tc := range map[string]struct {
+		urls   []string
+		status int
+		answer string
+		fails  bool
+	}{
+		"third works":       {[]string{down, bad, good}, 200, "yes", false},
+		"404 is an answer":  {[]string{missing, good}, 404, "", false},
+		"always bad status": {[]string{bad}, 503, "", false},
+		"always down":       {[]string{down}, 0, "", true},
+	} {
+		p := config.Pool{}
+		for i, u := range tc.urls {
+			p.Nodes = append(p.Nodes, config.Node{Name: string(rune('a' + i)), URL: u, Slots: 1})
+		}
+		b, err := NewFromPool("chat", p, http.DefaultClient, slog.New(slog.DiscardHandler), gateway.NewMetrics())
+		if err != nil {
+			t.Fatal(err)
+		}
+		ask := func(ctx context.Context) (int, []byte, error) {
+			req, _ := http.NewRequestWithContext(ctx, "GET", "/x", nil)
+			return b.Ask(req)
+		}
+		status, answer, err := ask(t.Context())
+		if status != tc.status || string(answer) != tc.answer || (err != nil) != tc.fails {
+			t.Errorf("%s: got %d %q %v", name, status, answer, err)
+		}
+		if len(b.free) != len(tc.urls) {
+			t.Errorf("%s: %d of %d slots are free again", name, len(b.free), len(tc.urls))
+		}
+		for range tc.urls { // take every slot
+			_, release, _ := b.Acquire(t.Context())
+			defer release()
+		}
+		if _, _, err := ask(t.Context()); !errors.Is(err, ErrFull) {
+			t.Errorf("%s: busy: got %v, want ErrFull", name, err)
+		}
 	}
 }

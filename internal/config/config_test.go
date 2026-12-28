@@ -27,7 +27,7 @@ func TestExampleConfigIsValid(t *testing.T) {
 	if len(c.Chat.Nodes) != 3 {
 		t.Errorf("got %d chat nodes, want 3", len(c.Chat.Nodes))
 	}
-	if c.Auth.URL == "" || c.Auth.SessionTTL() != time.Minute || c.Auth.SessionCacheGB != 0.1 {
+	if c.Auth.URL == "" || c.Auth.SessionTTL() != 5*time.Minute || c.Auth.SessionCacheGB != 0.1 || c.ChatSessionCacheGB != 0.1 {
 		t.Errorf("auth node missing or defaults lost: %+v", c.Auth)
 	}
 	if len(c.ClientKeys) != 2 || c.ClientKeys[1] != "b" {

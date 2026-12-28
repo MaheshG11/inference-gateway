@@ -29,6 +29,8 @@ type Config struct {
 	// Chat is the pool of nodes that answer chat requests.
 	Chat Pool `json:"chat"`
 	Auth Auth `json:"auth"`
+	// ChatSessionCacheGB limits the memory for remembering who owns each chat session.
+	ChatSessionCacheGB float64 `json:"chat_session_cache_gb"`
 
 	// ClientKeys are the keys callers may use. Read from GATEWAY_API_KEYS.
 	ClientKeys []string `json:"-"`
@@ -49,13 +51,13 @@ type Node struct {
 	Slots int `json:"slots"`
 }
 
-// Auth is the one node that handles login, sign-up and sessions.
+// Auth is the one node that handles sign-up and logins.
 type Auth struct {
 	URL string `json:"url"` // without /v1, like Node.URL
-	// SessionTTLSeconds is how long the node's yes to a chat session is used
-	// before it is asked again, and so how long a logout can take to reach chat.
+	// SessionTTLSeconds is how long the node's yes to a login is used
+	// before it is asked again, and so how long blocking a user can take.
 	SessionTTLSeconds int `json:"session_ttl_seconds"`
-	// SessionCacheGB limits the memory for remembering those answers.
+	// SessionCacheGB limits the memory for remembering logins.
 	SessionCacheGB float64 `json:"session_cache_gb"`
 }
 
@@ -78,7 +80,8 @@ func Load(path string, getenv func(string) string) (*Config, error) {
 		MetricsListen:                "127.0.0.1:9091",
 		ResponseHeaderTimeoutSeconds: 600,
 		MaxBodyBytes:                 32 << 20,
-		Auth:                         Auth{SessionTTLSeconds: 60, SessionCacheGB: 0.1},
+		Auth:                         Auth{SessionTTLSeconds: 300, SessionCacheGB: 0.1},
+		ChatSessionCacheGB:           0.1,
 	}
 	dec := json.NewDecoder(f)
 	dec.DisallowUnknownFields()

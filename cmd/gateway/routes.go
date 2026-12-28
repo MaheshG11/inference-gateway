@@ -36,27 +36,23 @@ func addGatewayRoutes(mux *http.ServeMux, clientKeys []string) {
 
 // addAuthRoutes adds the routes that go to the auth node. They are open to
 // anyone: a new user has no key or token yet, so the auth node decides.
-func addAuthRoutes(mux *http.ServeMux, node *worker.Worker, log *slog.Logger) {
+func addAuthRoutes(mux *http.ServeMux, node *worker.Worker, sessions *session.Checker, log *slog.Logger) {
 	h := authHandler(node, log)
 	mux.HandleFunc("POST /v1/auth/signup", h)
 	mux.HandleFunc("POST /v1/auth/login", h)
-	mux.HandleFunc("POST /v1/auth/logout", h)
+	mux.HandleFunc("POST /v1/auth/logout", forgetLogin(sessions, h))
 }
 
-// addChatRoutes adds the routes that go to a chat node. They need a logged-in user
-// and, except for creating one, a chat session.
-func addChatRoutes(mux *http.ServeMux, chat *balancer.Balancer, sessions *session.Checker, maxBody int64, log *slog.Logger) {
+// addChatRoutes adds the routes that go to a chat node. They need a logged-in
+// user and, except for creating one, a chat session of that user.
+func addChatRoutes(mux *http.ServeMux, chat *balancer.Balancer, sessions *session.Checker, chats *session.Chats, maxBody int64, log *slog.Logger) {
 	handler := func(format string) http.HandlerFunc {
-		return withSession(sessions, format, log, chatHandler(chat, format, maxBody))
+		return withLogin(sessions, format, log, withChat(chats, format, log, chatHandler(chat, format, maxBody)))
 	}
+	mux.HandleFunc("POST /v1/chat/sessions", withLogin(sessions, config.OpenAI, log, chatHandler(chat, config.OpenAI, maxBody)))
 	mux.HandleFunc("POST /v1/chat/completions", handler(config.OpenAI))
 	mux.HandleFunc("POST /v1/messages", handler(config.Anthropic))
 	mux.HandleFunc("POST /v1/messages/count_tokens", handler(config.Anthropic))
-	mux.HandleFunc("POST /v1/chat/sessions", func(w http.ResponseWriter, _ *http.Request) {
-		// TODO: forward to a chat node once the gateway can check a login that has
-		// no chat session yet. Until then forwarding would let anyone in.
-		common.NotImplemented(w, "creating a chat session")
-	})
 }
 
 // auth accepts one of keys as a bearer token or in x-api-key, so both OpenAI
@@ -87,9 +83,32 @@ func auth(keys []string, format string, next http.HandlerFunc) http.Handler {
 	})
 }
 
-// withSession calls next only if the user_token cookie belongs to a user who may
-// use the chat session in the session_id query parameter.
-func withSession(sessions *session.Checker, format string, log *slog.Logger, next http.HandlerFunc) http.HandlerFunc {
+// withLogin calls next only if the user_token cookie belongs to a logged-in user,
+// and names that user in the UserHeader.
+func withLogin(sessions *session.Checker, format string, log *slog.Logger, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var token string
+		if c, err := r.Cookie(session.CookieName); err == nil {
+			token = c.Value
+		}
+		userID, err := sessions.Check(r.Context(), token)
+		switch {
+		case err == nil:
+			r.Header.Set(session.UserHeader, userID) // replaces one sent by the client
+			next(w, r)
+		case errors.Is(err, session.ErrNotLoggedIn):
+			common.WriteError(w, format, http.StatusUnauthorized, "authentication_error", err.Error())
+		case r.Context().Err() != nil: // client went away
+		default:
+			log.Warn("login check failed", "error", err)
+			common.WriteError(w, format, http.StatusBadGateway, "api_error", "could not check the login")
+		}
+	}
+}
+
+// withChat calls next only if the chat session in the session_id query parameter
+// belongs to the user. It must run inside withLogin, which names the user.
+func withChat(chats *session.Chats, format string, log *slog.Logger, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		// The node gets this query unchanged. With two IDs in it, the node could
 		// use the one that was not checked here.
@@ -98,24 +117,23 @@ func withSession(sessions *session.Checker, format string, log *slog.Logger, nex
 			common.WriteError(w, format, http.StatusBadRequest, "invalid_request_error", "the URL needs exactly one session_id")
 			return
 		}
-		var token string
-		if c, err := r.Cookie(session.CookieName); err == nil {
-			token = c.Value
-		}
-		err = sessions.Check(r.Context(), query.Get("session_id"), token)
+		err = chats.Check(r.Context(), query.Get("session_id"), r.Header.Get(session.UserHeader))
 		switch {
 		case err == nil:
 			next(w, r)
 		case errors.Is(err, session.ErrBadID):
 			common.WriteError(w, format, http.StatusBadRequest, "invalid_request_error", err.Error())
-		case errors.Is(err, session.ErrNotLoggedIn):
-			common.WriteError(w, format, http.StatusUnauthorized, "authentication_error", err.Error())
+		case errors.Is(err, session.ErrNoSession):
+			common.WriteError(w, format, http.StatusNotFound, "not_found_error", err.Error())
 		case errors.Is(err, session.ErrForbidden):
 			common.WriteError(w, format, http.StatusForbidden, "permission_error", err.Error())
 		case r.Context().Err() != nil: // client went away
+		case errors.Is(err, balancer.ErrFull):
+			w.Header().Set("Retry-After", "1")
+			common.WriteError(w, format, http.StatusServiceUnavailable, "overloaded_error", "all nodes are busy, try again later")
 		default:
-			log.Warn("session check failed", "error", err)
-			common.WriteError(w, format, http.StatusBadGateway, "api_error", "could not check the session")
+			log.Warn("chat session check failed", "error", err)
+			common.WriteError(w, format, http.StatusBadGateway, "api_error", "could not check the chat session")
 		}
 	}
 }
@@ -181,6 +199,19 @@ func authHandler(node *worker.Worker, log *slog.Logger) http.HandlerFunc {
 		w.Header()["Set-Cookie"] = resp.Header["Set-Cookie"]
 		common.CopyHeader(w, resp)
 		w.Write(answer)
+	}
+}
+
+// forgetLogin removes the login from the cache once logout is done.
+// Doing it earlier would let a chat request at the same moment save it again. It
+// also does so if logout failed: the auth node may have done the work anyway, and if
+// not, the next request just asks it again.
+func forgetLogin(sessions *session.Checker, logout http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if c, err := r.Cookie(session.CookieName); err == nil {
+			defer sessions.Forget(c.Value)
+		}
+		logout(w, r)
 	}
 }
 

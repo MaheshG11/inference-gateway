@@ -58,19 +58,14 @@ func (wk *worker) logout(w http.ResponseWriter, r *http.Request) {
 	common.NotImplemented(w, "logout")
 }
 
-// verify tells the gateway whether the user may use the chat session: 200 yes,
-// 401 not logged in, 403 not their session.
+// verify tells the gateway who is logged in: 200 with {"user_id": "..."}, or 401.
 func (wk *worker) verify(w http.ResponseWriter, r *http.Request) {
 	if _, ok := userToken(w, r); !ok {
 		return
 	}
-	if r.URL.Query().Get("session_id") == "" {
-		badRequest(w, "session_id is required")
-		return
-	}
-	// TODO: check that the token is still valid and the session is this user's.
+	// TODO: find the login session of this token; it must not have expired.
 	// Until then this must not answer 200: the gateway would let anyone in.
-	common.NotImplemented(w, "checking a session")
+	common.NotImplemented(w, "checking a login")
 }
 
 // readCredentials returns the email and password in the body. If they are not

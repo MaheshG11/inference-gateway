@@ -71,11 +71,11 @@ func New(o Options) (*Balancer, error) {
 }
 
 // NewFromPool creates a worker for each node of p and returns a balancer over
-// them. The workers share client.
-func NewFromPool(name string, p config.Pool, client *http.Client, log *slog.Logger, m *gateway.Metrics) (*Balancer, error) {
+// them. The workers share client. extraHeaders is passed on to worker.New.
+func NewFromPool(name string, p config.Pool, client *http.Client, log *slog.Logger, m *gateway.Metrics, extraHeaders ...string) (*Balancer, error) {
 	var workers []*worker.Worker
 	for _, n := range p.Nodes {
-		w, err := worker.New(n.Name, n.URL, n.Slots, client)
+		w, err := worker.New(n.Name, n.URL, n.Slots, client, extraHeaders...)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
