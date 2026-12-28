@@ -37,7 +37,7 @@ func TestAuthNodeGetsRequestAndAnswers(t *testing.T) {
 		w.WriteHeader(401)
 		io.WriteString(w, `{"error":"bad token"}`)
 	}), 5*time.Second)
-	resp := post(t, gw+"/v1/auth/sessions?session_id=s1", `{"a":1}`, map[string]string{"Cookie": "token=t1"})
+	resp := post(t, gw+"/v1/auth/logout?session_id=s1", `{"a":1}`, map[string]string{"Cookie": "token=t1"})
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != 401 || string(body) != `{"error":"bad token"}` || resp.Header.Get("Content-Type") != "application/json" {
 		t.Errorf("got %d %q %v", resp.StatusCode, body, resp.Header)

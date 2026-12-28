@@ -20,7 +20,7 @@ func newHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/auth/signup", wk.signup)
 	mux.HandleFunc("POST /v1/auth/login", wk.login)
-	mux.HandleFunc("POST /v1/auth/sessions", wk.createSession)
+	mux.HandleFunc("POST /v1/auth/logout", wk.logout)
 	mux.HandleFunc("GET /v1/auth/verify", wk.verify)
 	return mux
 }
@@ -49,13 +49,13 @@ func (wk *worker) login(w http.ResponseWriter, r *http.Request) {
 	common.NotImplemented(w, "login")
 }
 
-// createSession starts a chat session for the logged-in user and returns its ID.
-func (wk *worker) createSession(w http.ResponseWriter, r *http.Request) {
+// logout ends the login session that the cookie belongs to.
+func (wk *worker) logout(w http.ResponseWriter, r *http.Request) {
 	if _, ok := userToken(w, r); !ok {
 		return
 	}
-	// TODO: find the user by token and store a new random session ID for them.
-	common.NotImplemented(w, "creating a session")
+	// TODO: delete the login session and tell the browser to drop the cookie.
+	common.NotImplemented(w, "logout")
 }
 
 // verify tells the gateway whether the user may use the chat session: 200 yes,

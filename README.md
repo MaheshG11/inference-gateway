@@ -1,7 +1,8 @@
 # inference-gateway
 
 One HTTP endpoint in front of a pool of chat nodes. Written in Go; the only
-direct dependency is the Prometheus client library.
+direct dependencies are the Prometheus client library and the Postgres driver
+pgx.
 
 - **Load balancing:** requests are spread over the nodes, with a limit per node
 - **Waiting line:** requests wait for a free node; beyond a limit they get a 503
@@ -33,7 +34,8 @@ curl 'http://localhost:8080/v1/chat/completions?session_id=ID' -b 'user_token=TO
 |---|---|
 | `POST /v1/chat/completions` | a chat node; needs a session |
 | `POST /v1/messages`, `POST /v1/messages/count_tokens` | a chat node; needs a session |
-| `POST /v1/auth/signup`, `/v1/auth/login`, `/v1/auth/sessions` | the auth node; no gateway key |
+| `POST /v1/chat/sessions` | not built yet: answers 501 |
+| `POST /v1/auth/signup`, `/v1/auth/login`, `/v1/auth/logout` | the auth node; no gateway key |
 | `GET /v1/models` | the gateway; needs a gateway key; empty for now |
 | `GET /healthz` | the gateway; liveness, no auth |
 
@@ -136,3 +138,10 @@ are empty for requests that never got a node.
 
 `make check` runs formatting, vet and tests. `make test` uses the race detector
 (needs a C compiler).
+
+The user database tests need Postgres 13 or newer and are skipped without it.
+They work in a temporary schema of their own and remove it afterwards:
+
+```sh
+export TEST_DATABASE_URL='postgres://USER:PASSWORD@localhost:5432/NAME'
+```

@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func TestCompletions(t *testing.T) {
+func TestRoutes(t *testing.T) {
 	const path = "/v1/chat/completions?session_id=s"
 	for name, tc := range map[string]struct {
 		path, body string
@@ -17,6 +17,7 @@ func TestCompletions(t *testing.T) {
 		"no session":    {"/v1/chat/completions", `{"messages":[{"role":"user","content":"hi"}]}`, 400},
 		"no messages":   {path, `{"model":"m"}`, 400},
 		"not JSON":      {path, `hello`, 400},
+		"new session":   {"/v1/chat/sessions", ``, 501},
 		"other format":  {"/v1/messages?session_id=s", `{}`, 404},
 	} {
 		rec := httptest.NewRecorder()

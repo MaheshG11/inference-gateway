@@ -40,11 +40,11 @@ func addAuthRoutes(mux *http.ServeMux, node *worker.Worker, log *slog.Logger) {
 	h := authHandler(node, log)
 	mux.HandleFunc("POST /v1/auth/signup", h)
 	mux.HandleFunc("POST /v1/auth/login", h)
-	mux.HandleFunc("POST /v1/auth/sessions", h)
+	mux.HandleFunc("POST /v1/auth/logout", h)
 }
 
-// addChatRoutes adds the routes that go to a chat node. All of them need a
-// logged-in user with a chat session.
+// addChatRoutes adds the routes that go to a chat node. They need a logged-in user
+// and, except for creating one, a chat session.
 func addChatRoutes(mux *http.ServeMux, chat *balancer.Balancer, sessions *session.Checker, maxBody int64, log *slog.Logger) {
 	handler := func(format string) http.HandlerFunc {
 		return withSession(sessions, format, log, chatHandler(chat, format, maxBody))
@@ -52,6 +52,11 @@ func addChatRoutes(mux *http.ServeMux, chat *balancer.Balancer, sessions *sessio
 	mux.HandleFunc("POST /v1/chat/completions", handler(config.OpenAI))
 	mux.HandleFunc("POST /v1/messages", handler(config.Anthropic))
 	mux.HandleFunc("POST /v1/messages/count_tokens", handler(config.Anthropic))
+	mux.HandleFunc("POST /v1/chat/sessions", func(w http.ResponseWriter, _ *http.Request) {
+		// TODO: forward to a chat node once the gateway can check a login that has
+		// no chat session yet. Until then forwarding would let anyone in.
+		common.NotImplemented(w, "creating a chat session")
+	})
 }
 
 // auth accepts one of keys as a bearer token or in x-api-key, so both OpenAI

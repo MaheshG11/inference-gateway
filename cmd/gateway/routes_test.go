@@ -52,7 +52,7 @@ func TestRoutes(t *testing.T) {
 		{"GET", "/healthz", "ok", public},
 		{"POST", "/v1/auth/signup", "/v1/auth/signup", public},
 		{"POST", "/v1/auth/login", "/v1/auth/login", public},
-		{"POST", "/v1/auth/sessions", "/v1/auth/sessions", public},
+		{"POST", "/v1/auth/logout", "/v1/auth/logout", public},
 		{"GET", "/v1/models", `"data":[]`, key},
 		{"POST", "/v1/chat/completions", "/v1/chat/completions", user},
 		{"POST", "/v1/messages", "/v1/messages", user},
@@ -71,6 +71,13 @@ func TestRoutes(t *testing.T) {
 	}
 	if code, _ := call("GET", "/v1/auth/verify", user, "user_token=t1"); code != 404 {
 		t.Errorf("clients can reach the session check: got %d, want 404", code)
+	}
+	if code, _ := call("POST", "/v1/auth/sessions", user, "user_token=t1"); code != 404 {
+		t.Errorf("auth still has chat sessions: got %d, want 404", code)
+	}
+	// The node would answer 200, so 501 shows that the request did not reach it.
+	if code, _ := call("POST", "/v1/chat/sessions", user, "user_token=t1"); code != 501 {
+		t.Errorf("creating a chat session: got %d, want 501", code)
 	}
 }
 

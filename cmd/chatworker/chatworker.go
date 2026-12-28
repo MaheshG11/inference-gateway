@@ -19,6 +19,7 @@ func newHandler() http.Handler {
 	wk := &worker{}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/chat/completions", wk.completions)
+	mux.HandleFunc("POST /v1/chat/sessions", wk.createSession)
 	return mux
 }
 
@@ -51,6 +52,12 @@ func (wk *worker) completions(w http.ResponseWriter, r *http.Request) {
 	// TODO: ask the model. With req.Stream, send the answer as server-sent
 	// events while it is generated; otherwise as one JSON object.
 	common.NotImplemented(w, "chat")
+}
+
+// createSession starts a chat session for the user and returns its ID.
+func (wk *worker) createSession(w http.ResponseWriter, _ *http.Request) {
+	// TODO: store a new random session ID for the user that the gateway names.
+	common.NotImplemented(w, "creating a chat session")
 }
 
 func badRequest(w http.ResponseWriter, msg string) {
