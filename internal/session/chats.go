@@ -78,7 +78,8 @@ func (c *Chats) ask(ctx context.Context, id string) (string, error) {
 	}
 	switch status {
 	case http.StatusOK:
-		return readUserID(answer)
+		a, err := readAnswer(answer)
+		return a.UserID, err
 	case http.StatusNotFound:
 		return "", ErrNoSession
 	}

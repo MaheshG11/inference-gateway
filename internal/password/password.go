@@ -73,6 +73,13 @@ func Matches(ctx context.Context, password, hash string) (bool, error) {
 	return subtle.ConstantTimeCompare(got, want) == 1, nil
 }
 
+// Pretend takes as long as Matches. Call it when there is no user to check, so that
+// the time does not reveal that.
+func Pretend(ctx context.Context, password string) error {
+	_, err := derive(ctx, password, make([]byte, saltLen), current)
+	return err
+}
+
 // derive does the slow work.
 func derive(ctx context.Context, password string, salt []byte, p params) ([]byte, error) {
 	if err := ctx.Err(); err != nil {

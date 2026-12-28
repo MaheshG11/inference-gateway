@@ -147,7 +147,7 @@ func TestLogoutIsNoticedAtOnce(t *testing.T) {
 				delete(users, c.Value)
 				w.WriteHeader(logoutStatus)
 			} else if id := users[c.Value]; id != "" {
-				io.WriteString(w, `{"user_id":"`+id+`"}`)
+				io.WriteString(w, `{"user_id":"`+id+`","expires_in":3600}`)
 			} else {
 				w.WriteHeader(401)
 			}

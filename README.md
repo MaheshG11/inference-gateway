@@ -78,11 +78,12 @@ with `GET /v1/auth/verify` and the cookie:
 
 | Auth node answers | Client gets |
 |---|---|
-| 200 and `{"user_id": "ID"}` | the chat node's answer |
+| 200 and `{"user_id": "ID", "expires_in": SECONDS}` | the chat node's answer |
 | 401, not logged in | 401 |
 | anything else, or nothing | 502 |
 
-A 200 is remembered for `auth.session_ttl_seconds` (300). A logout through this
+A 200 is remembered for `auth.session_ttl_seconds` (300), or until the login
+expires if that is sooner. A logout through this
 gateway ends that at once, but blocking a user can take that long to reach chat.
 `auth.session_cache_gb` (0.1) limits the memory for it.
 
@@ -107,13 +108,26 @@ longest ago is dropped and asked for again when needed.
 
 ```sh
 make build
+export DATABASE_URL='postgres://USER:PASSWORD@localhost:5432/NAME'
 ./bin/authworker                          # 127.0.0.1:8101
 ./bin/chatworker                          # 127.0.0.1:8001
 ./bin/chatworker -listen 127.0.0.1:8002   # one per node in the config
 ```
 
-Both are skeletons: they check requests, then answer 501. They trust their
-caller, so only the gateway should be able to reach them. Chat workers support
+The auth worker needs Postgres 13 or newer and creates its tables at the start.
+Sign-up and login take `{"email": "...", "password": "..."}`:
+
+| Route | Answers |
+|---|---|
+| sign-up | 201 with the `user_id`; 409 if the email is used; 400 if it is not valid or the password has fewer than 8 characters |
+| login | 200 and the cookie `user_token`; 401 if the email or password is wrong or the user is blocked |
+| logout | 204, and removes the cookie |
+
+A login lasts 7 days. A user can be logged in on 5 devices; one more ends the
+oldest login. The cookie is only sent over HTTPS, or to localhost.
+
+The chat worker is a skeleton: it checks requests, then answers 501. Both trust
+their caller, so only the gateway should be able to reach them. Chat workers support
 only the OpenAI format.
 
 ## Monitoring

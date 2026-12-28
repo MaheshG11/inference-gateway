@@ -1,5 +1,4 @@
-// Command authworker runs the auth node: sign-up, login and chat sessions.
-// It is a skeleton: requests are read and checked, then answered with 501.
+// Command authworker runs the auth node: users and their logins.
 package main
 
 import (
@@ -7,8 +6,11 @@ import (
 	"flag"
 	"log/slog"
 	"os"
+	"time"
 
+	"inference-gateway/internal/postgres"
 	"inference-gateway/internal/server"
+	"inference-gateway/internal/userdb"
 )
 
 func main() {
@@ -17,8 +19,25 @@ func main() {
 	flag.Parse()
 
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)).With("service", "authworker"))
-	if err := server.Run(context.Background(), *listen, newHandler()); err != nil {
+	// The URL holds a password, so it is not a flag: other users could see those.
+	if err := run(*listen, os.Getenv("DATABASE_URL")); err != nil {
 		slog.Error("authworker stopped", "error", err)
 		os.Exit(1)
 	}
+}
+
+func run(listen, databaseURL string) error {
+	ctx := context.Background()
+	db, err := postgres.Connect(ctx, databaseURL)
+	if err != nil {
+		return err
+	}
+	defer db.Close() // after the last request is done
+	users := userdb.New(db)
+	migrateCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if err := users.Migrate(migrateCtx); err != nil {
+		return err
+	}
+	return server.Run(ctx, listen, newHandler(users))
 }

@@ -1,4 +1,4 @@
-// Package userdb stores users in Postgres.
+// Package userdb stores users and their logins in Postgres.
 package userdb
 
 import (
@@ -42,10 +42,10 @@ type Store struct {
 
 func New(db *pgxpool.Pool) *Store { return &Store{db: db} }
 
-// Migrate creates the table if it is missing. It does not change an existing one.
+// Migrate creates the tables that are missing. It does not change existing ones.
 func (s *Store) Migrate(ctx context.Context) error {
 	if _, err := s.db.Exec(ctx, schema); err != nil {
-		return fmt.Errorf("create users table: %w", err)
+		return fmt.Errorf("create user tables: %w", err)
 	}
 	return nil
 }

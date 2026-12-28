@@ -1,8 +1,11 @@
 package session
 
 import (
+	"cmp"
 	"errors"
+	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -18,6 +21,7 @@ import (
 // tests on a fake clock.
 type authNode struct {
 	users map[string]string // user ID by token; 401 if missing
+	left  int               // seconds that logins still last; a week if 0
 	delay time.Duration
 	down  bool
 	calls int
@@ -29,16 +33,16 @@ func (n *authNode) RoundTrip(r *http.Request) (*http.Response, error) {
 	if n.down {
 		return nil, errors.New("connection refused")
 	}
-	return answer(r, n.users), nil
+	return answer(r, n.users, cmp.Or(n.left, 7*24*3600)), nil
 }
 
-func answer(r *http.Request, users map[string]string) *http.Response {
+func answer(r *http.Request, users map[string]string, left int) *http.Response {
 	rec := httptest.NewRecorder()
 	cookie, err := r.Cookie(CookieName)
 	if err != nil || r.Method != "GET" || r.URL.String() != "http://auth.invalid/v1/auth/verify" {
 		rec.WriteHeader(http.StatusBadRequest)
 	} else if id, ok := users[cookie.Value]; ok {
-		io.WriteString(rec, `{"user_id":"`+id+`"}`)
+		fmt.Fprintf(rec, `{"user_id":%q,"expires_in":%d}`, id, left)
 	} else {
 		rec.WriteHeader(http.StatusUnauthorized)
 	}
@@ -102,6 +106,38 @@ func TestTimeCountsFromTheQuestion(t *testing.T) {
 		time.Sleep(50 * time.Second)
 		check(t, c, n, "a", "alice", 2)
 	})
+}
+
+func TestLoginThatExpiresSoonerIsNotUsedLonger(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := &authNode{users: map[string]string{"a": "alice"}, left: 20, delay: time.Second}
+		c := newChecker(t, n)
+		check(t, c, n, "a", "alice", 1) // counts from the question: 19 seconds remain
+		time.Sleep(18 * time.Second)
+		check(t, c, n, "a", "alice", 1)
+		delete(n.users, "a")
+		time.Sleep(time.Second)
+		check(t, c, n, "a", "", 2)
+	})
+}
+
+// Whatever the number is, the login is not used for longer than the ttl.
+func TestOddExpiry(t *testing.T) {
+	for left, remembered := range map[int]bool{-1: false, math.MinInt64: false, 61: true, math.MaxInt64: true} {
+		synctest.Test(t, func(t *testing.T) {
+			n := &authNode{users: map[string]string{"a": "alice"}, left: left}
+			c := newChecker(t, n)
+			calls := 1
+			check(t, c, n, "a", "alice", calls)
+			if !remembered {
+				calls++
+			}
+			time.Sleep(59 * time.Second)
+			check(t, c, n, "a", "alice", calls)
+			time.Sleep(time.Minute)
+			check(t, c, n, "a", "alice", calls+1)
+		})
+	}
 }
 
 func TestEachTokenHasItsOwnUser(t *testing.T) {
@@ -170,7 +206,7 @@ func TestNewRejectsBadInput(t *testing.T) {
 
 func TestConcurrentChecks(t *testing.T) {
 	users := map[string]string{"a": "alice", "b": "bob", "c": "carol"}
-	c := newChecker(t, roundTripFunc(func(r *http.Request) (*http.Response, error) { return answer(r, users), nil }))
+	c := newChecker(t, roundTripFunc(func(r *http.Request) (*http.Response, error) { return answer(r, users, 3600), nil }))
 	var wg sync.WaitGroup
 	for range 20 {
 		wg.Go(func() {

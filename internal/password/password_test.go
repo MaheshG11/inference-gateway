@@ -96,6 +96,21 @@ func TestWaitsForSlot(t *testing.T) {
 	}
 }
 
+func TestPretendDoesTheWork(t *testing.T) {
+	start := time.Now()
+	if _, err := Hash(t.Context(), "long enough"); err != nil {
+		t.Fatal(err)
+	}
+	hash := time.Since(start)
+	start = time.Now()
+	if err := Pretend(t.Context(), "x"); err != nil {
+		t.Fatal(err)
+	}
+	if pretend := time.Since(start); pretend < hash/4 {
+		t.Errorf("Pretend took %v, but Hash %v", pretend, hash)
+	}
+}
+
 func BenchmarkHash(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
