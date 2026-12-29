@@ -112,6 +112,7 @@ export DATABASE_URL='postgres://USER:PASSWORD@localhost:5432/NAME'
 ./bin/authworker                          # 127.0.0.1:8101
 make scylla-up                            # see Scylla below
 export SCYLLA_HOSTS=172.28.42.11,172.28.42.12,172.28.42.13
+export ROUTER_URL=http://127.0.0.1:8201   # without /v1
 ./bin/chatworker                          # 127.0.0.1:8001
 ./bin/chatworker -listen 127.0.0.1:8002   # one per node in the config
 ```
@@ -136,7 +137,20 @@ others. The keyspace keeps 3 copies of every row, so the cluster needs at least 
 |---|---|
 | `POST /v1/chat/sessions` | 201 with the `session_id` |
 | `GET /v1/chat/sessions/ID` | 200 with the `user_id` of the owner; 404 if there is no such session; only for the gateway |
-| `POST /v1/chat/completions` | 501 for now, after checking the request |
+| `POST /v1/chat/completions` | the model's answer, streamed if the request asks for it |
+
+`ROUTER_URL` is the router, which will pass each request on to one of the vLLM model
+servers. It does not exist yet; until then the address of a single vLLM server works too,
+because both speak the OpenAI chat format. It gets no key, so only the chat workers
+should be able to reach it.
+
+A chat request holds only the user's new message; the worker puts the latest stored ones
+of the session before it, at most `-history-messages` (50). Use the same number for every
+chat worker.
+
+The question is stored when the model starts to answer, and the answer when it ends. If it
+breaks off or the user leaves, the part that arrived is stored as `cut_off`. A question
+that got no answer is not sent to the model again. One message can have at most 1 MiB.
 
 Both workers trust their caller, so only the gateway should be able to reach them.
 Chat workers support only the OpenAI format.
@@ -144,8 +158,7 @@ Chat workers support only the OpenAI format.
 ## Scylla
 
 `internal/chatdb` stores chat sessions and messages in ScyllaDB, with the tables in
-`schema.cql`. The chat worker uses it for sessions, but does not save messages yet.
-For development, Docker runs a cluster of 3 nodes on this machine:
+`schema.cql`. For development, Docker runs a cluster of 3 nodes on this machine:
 
 ```sh
 make scylla-up       # starts it and waits until it is ready
