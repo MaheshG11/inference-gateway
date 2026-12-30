@@ -1,4 +1,4 @@
-.PHONY: build run test check scylla-up scylla-down scylla-status
+.PHONY: build run test check scylla-up scylla-down scylla-status vllm-download vllm-up vllm-down vllm-status
 
 build:
 	go build -o bin/ ./cmd/...
@@ -26,3 +26,21 @@ scylla-down:
 
 scylla-status:
 	$(SCYLLA) exec scylla-1 nodetool status
+
+VLLM = docker compose -f vllm/docker-compose.yml
+
+# Needed once, and again after changing the model.
+vllm-download:
+	$(VLLM) run --rm download
+
+# Waits until both servers have loaded the model.
+vllm-up:
+	$(VLLM) up -d --wait
+
+# Keeps the downloaded model.
+vllm-down:
+	$(VLLM) down
+
+vllm-status:
+	$(VLLM) ps
+	nvidia-smi --query-gpu=memory.used,memory.total,utilization.gpu --format=csv

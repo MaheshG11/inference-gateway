@@ -12,7 +12,106 @@ version of the driver gocql, and golang.org/x/crypto.
 - **Metrics:** Prometheus metrics and a ready-made Grafana dashboard
 - **Logs:** one JSON line per request, never including prompts, keys or tokens
 
-## Run
+## Start everything
+
+The whole system on one Linux machine with an NVIDIA GPU, Docker, Go and Postgres.
+The sections below explain each part.
+
+### Once
+
+Let Docker use the GPU, with the
+[NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html).
+These commands are for Ubuntu and Debian; the restart stops running containers:
+
+```sh
+curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey | sudo gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
+curl -sL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' | sudo tee /etc/apt/sources.list.d/nvidia-container-toolkit.list
+sudo apt-get update
+sudo apt-get install -y nvidia-container-toolkit
+sudo nvidia-ctk runtime configure --runtime=docker
+sudo systemctl restart docker
+docker run --rm --gpus all ubuntu nvidia-smi   # must list the GPU
+```
+
+Create the database, the config and the programs, and download the model:
+
+```sh
+sudo -u postgres createuser -P gateway         # asks for a new password
+sudo -u postgres createdb -O gateway gateway
+cp config.example.json config.json
+make build
+make vllm-download
+```
+
+### Every time
+
+1. The model and Scylla. Both commands wait until everything is ready. There is no
+   router yet, so one model server is enough:
+
+   ```sh
+   docker compose -f vllm/docker-compose.yml up -d --wait vllm-1
+   make scylla-up
+   ```
+
+2. The auth worker, in its own terminal. Characters such as `@` or `/` in the password
+   must be percent-encoded:
+
+   ```sh
+   export DATABASE_URL='postgres://gateway:PASSWORD@localhost:5432/gateway'
+   ./bin/authworker
+   ```
+
+3. Three chat workers, each in its own terminal, with the ports 8001, 8002 and 8003:
+
+   ```sh
+   export SCYLLA_HOSTS=172.28.42.11,172.28.42.12,172.28.42.13
+   export ROUTER_URL=http://127.0.0.1:8301      # the model server itself, for now
+   ./bin/chatworker -listen 127.0.0.1:8001
+   ```
+
+4. The gateway, in its own terminal:
+
+   ```sh
+   make run
+   ```
+
+### Try it
+
+Use `localhost`, not another name: the login cookie needs HTTPS anywhere else.
+
+```sh
+U=http://localhost:8080
+LOGIN='{"email":"test@example.com","password":"test-password"}'
+curl $U/v1/auth/signup -d "$LOGIN"
+curl -c /tmp/cookies $U/v1/auth/login -d "$LOGIN"
+ID=$(curl -s -b /tmp/cookies -X POST $U/v1/chat/sessions | jq -r .session_id)
+
+ask() { curl -N -b /tmp/cookies "$U/v1/chat/completions?session_id=$ID" \
+  -d "{\"model\":\"Qwen/Qwen3-1.7B\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"$1\"}]}"; }
+ask "My name is Sam. Say hello."
+ask "What is my name?"                          # needs the history
+```
+
+The answers arrive in many small `data:` lines. This shows what was stored, newest first:
+
+```sh
+docker compose -f scylla/docker-compose.yml exec scylla-1 cqlsh 172.28.42.11 \
+  -e "SELECT seq, role, status, content FROM chat.messages WHERE session_id='$ID'"
+```
+
+### Stop
+
+Press Ctrl+C in the terminals, the gateway first. Then:
+
+```sh
+make vllm-down
+make scylla-down     # keeps the data
+```
+
+If the model server does not start, look at
+`docker compose -f vllm/docker-compose.yml logs vllm-1`.
+
+## Run only the gateway
 
 ```sh
 cp config.example.json config.json   # then edit
@@ -168,6 +267,34 @@ make scylla-down     # stops it and keeps the data
 
 The nodes are at 172.28.42.11 to .13, port 9042, reachable only from this machine
 and without a password.
+
+## Model servers
+
+vLLM serves an open model with the OpenAI API. For development, Docker runs two
+servers on this machine's NVIDIA GPU, both with the small model `Qwen/Qwen3-1.7B`:
+
+```sh
+make vllm-download   # once: vLLM (10 GB, 37 GB on disk) and the model (4 GB)
+make vllm-up         # starts both and waits until they are ready
+make vllm-status     # state of the servers and memory used on the GPU
+make vllm-down       # stops them and keeps the model
+```
+
+They are at `http://127.0.0.1:8301` and `:8302`, reachable only from this machine and
+without a key. Requests must name the model:
+
+```sh
+curl http://127.0.0.1:8301/v1/chat/completions -H 'Content-Type: application/json' \
+  -d '{"model":"Qwen/Qwen3-1.7B","messages":[{"role":"user","content":"Hello"}]}'
+```
+
+Docker needs the
+[NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
+to use the GPU. The model, its limits and the share of the GPU memory for each server
+are set in `vllm/docker-compose.yml`.
+
+A chat can have at most 8192 tokens, with its history and the answer; vLLM refuses a
+longer one with a 400.
 
 ## Monitoring
 

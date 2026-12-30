@@ -1,0 +1,65 @@
+# Two vLLM model servers for development, on one GPU. Start them with: make vllm-up
+#
+# Both serve the same model, so the router can send a request to either one. They
+# check no key, so only this machine can reach them, at ports 8301 and 8302.
+name: gateway-vllm
+
+# The model is set here only. To use another one, change both lines and run
+# make vllm-download. The revision is a commit on Hugging Face.
+x-model: &model Qwen/Qwen3-1.7B
+x-revision: &revision 70d244cc86ccca08cf5af4e1e306ecf908b1ad5e
+
+x-image: &image vllm/vllm-openai:v0.36.0-x86_64
+
+x-server: &server
+  image: *image
+  gpus: all
+  shm_size: 1g # vLLM's processes pass data to each other through shared memory
+  volumes: ["models:/root/.cache/huggingface"]
+  environment:
+    HF_HUB_OFFLINE: "1" # use only what vllm-download has stored
+    VLLM_NO_USAGE_STATS: "1"
+  command:
+    - --model
+    - *model
+    - --revision
+    - *revision
+    # The share of the GPU's memory for one server. What the model leaves free holds
+    # the running chats. The desktop needs some memory too, so stay below 0.5.
+    - --gpu-memory-utilization=0.42
+    # Tokens for the history, the question and the answer together.
+    - --max-model-len=8192
+    # Qwen3 would otherwise write its thoughts into the answer first.
+    - '--default-chat-template-kwargs={"enable_thinking": false}'
+    # Adds "metrics" to every answer, such as time_to_first_token_ms. A stream has them
+    # in its last part, which vLLM only sends with the token usage.
+    - --enable-per-request-metrics
+    - --enable-force-include-usage
+  healthcheck:
+    # Healthy once the model is loaded and requests are accepted.
+    test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
+    interval: 5s
+    timeout: 5s
+    retries: 120
+
+services:
+  vllm-1:
+    <<: *server
+    ports: ["127.0.0.1:8301:8000"]
+
+  # Starts after the first one, because each measures the free GPU memory at its start.
+  vllm-2:
+    <<: *server
+    ports: ["127.0.0.1:8302:8000"]
+    depends_on: { vllm-1: { condition: service_healthy } }
+
+  # Only runs when asked for, by make vllm-download.
+  download:
+    image: *image
+    profiles: ["download"]
+    volumes: ["models:/root/.cache/huggingface"]
+    entrypoint: ["hf", "download"]
+    command: [*model, --revision, *revision]
+
+volumes:
+  models:
